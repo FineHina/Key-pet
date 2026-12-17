@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="174" viewBox="0 0 220 174">
+ <defs>
+  <linearGradient id="rose" x1="0" x2="0" y1="0" y2="1">
+   <stop stop-color="#ffbcd9"/><stop offset="1" stop-color="#ff71ad"/>
+  </linearGradient>
+ </defs>
+ <g transform="rotate(3.2 110 72)" fill="none" stroke-linejoin="round">
+  <path stroke="#e90060" stroke-width="21" d="M50 51V32H66V51 M113 28V43H133V28"/>
+  <path stroke="url(#rose)" stroke-width="10.5" d="M50 51V32H66V51 M113 28V43H133V28"/>
+  <path stroke="#e90060" stroke-width="21" d="M94 105V28H184V105Z"/>
+  <path stroke="url(#rose)" stroke-width="10.5" d="M94 105V28H184V105Z"/>
+  <path stroke="#e90060" stroke-width="21" d="M80 149V100H162V149Z"/>
+  <path stroke="url(#rose)" stroke-width="10.5" d="M80 149V100H162V149Z"/>
+  <path stroke="#e40059" stroke-width="21" stroke-opacity=".92" d="M35 52H114V115H35Z"/>
+  <path stroke="url(#rose)" stroke-width="10.5" d="M35 52H114V115H35Z"/>
+ </g>
+</svg>
