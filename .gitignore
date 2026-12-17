@@ -14,16 +14,44 @@
 *.p12
 *.pfx
 
+# 私人配置、导出、构建与个人笔记
+/config.*.json
+/*.local.*
+/.local/
+/private/
+/docs/local/
+/docs/*本地*.md
+/未来改进*.md
+*.sqlite
+*.sqlite-*
+*.bak
+*.dmp
+*.zip
+*.7z
+*.exe
+/build/
+/dist/
+*.spec
+
+# 运行图层已跟踪。新增素材默认留在本地，审核后仅选入需要的文件。
+/assets/pet_v2/
+/assets/pet_v3/
+/assets/pet_v4/
+/assets/character/kei/*.png
+/assets/differentials/
+/assets/previews/
+/assets/raw/
+/assets/animations/
+/assets/layers/
+/assets/video-analysis/
+/voices/*.ogg
+/voices/*.wav
+/voices/*.mp3
+
 # Python
 __pycache__/
 *.py[cod]
 .venv/
-
-# 调试 / QA 临时产物
-assets/raw/_debug_*.png
-assets/raw/_qa_*.png
-assets/previews/qa_idle.png
-/*.zip
 
 # IDE / 系统
 .idea/

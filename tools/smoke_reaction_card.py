@@ -11,16 +11,25 @@ from PySide6.QtWidgets import QApplication
 
 from pet.window import PetWindow
 
+
+def fingerprint(path):
+    # A fresh checkout has no preferences. Detect creation as well as edits.
+    if path.name == "config.json" and not path.exists():
+        return None
+    return hashlib.sha256(path.read_bytes()).digest()
+
+
 ROOT = Path(__file__).resolve().parents[1]
-paths = [ROOT / name for name in ("config.json", "assets/layers/head.png", "assets/layers/body.png")]
+paths = [ROOT / name for name in ("config.json", "assets/pet_v2/rig.svg")]
 paths += sorted((ROOT / "assets" / "differentials").glob("CH0335_spr_*.png"))
-before = {p: hashlib.sha256(p.read_bytes()).digest() for p in paths}
+before = {p: fingerprint(p) for p in paths}
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
 from PySide6.QtCore import Qt
 from pet.window import set_click_through
 
-window = PetWindow()
+window = PetWindow(enable_assistant=False)
+window.card_mode = "full"
 window.setWindowFlag(Qt.WindowTransparentForInput, True)
 window._hit.stop()
 window._save_cfg = lambda: None
@@ -41,7 +50,7 @@ def begin():
     initial_position = window.pos()
     window._preview("blush")
     active = window.bubbles.active
-    print("Original source image:", active["image"])
+    print("Original source image:", Path(active["image"]).name)
     print("Reaction text:", active["text"])
     print("Native card visible:", window.reaction_card.isVisible(), "duration:", active["dur"])
     print("Source image dimensions:", window.reaction_card.image.size().toTuple())
@@ -51,10 +60,9 @@ def begin():
 def finish():
     print("Card hidden after five seconds:", not window.reaction_card.isVisible())
     print("Window position unchanged:", window.pos() == initial_position)
-    changed = [str(p) for p, digest in before.items() if hashlib.sha256(p.read_bytes()).digest() != digest]
+    changed = [p.name for p, digest in before.items() if fingerprint(p) != digest]
     print("Changed files:", changed)
-    print("Final state:", window.bubbles.active, "pressed:", window.gestures.pressed)
-    print("Position before/after:", initial_position.toTuple(), window.pos().toTuple())
+    print("Active bubble:", bool(window.bubbles.active), "pressed:", window.gestures.pressed)
     window.tray.hide()
     window.hide()
     app.quit()

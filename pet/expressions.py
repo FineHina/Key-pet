@@ -1,4 +1,4 @@
-"""Read-only source-art selection. These images never replace the Q-style head."""
+"""Mood labels for the face rig and read-only illustrations for the optional card."""
 from collections import OrderedDict
 from pathlib import Path
 import random

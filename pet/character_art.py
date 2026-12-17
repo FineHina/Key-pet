@@ -16,14 +16,26 @@ DECOR = ASSETS / "ui" / "kei"
 def _manifest():
     try:
         data = json.loads((CHARACTER / "manifest.json").read_text(encoding="utf-8"))
-        return data["assets"], data["fallbacks"]
+        return data["assets"], data["fallbacks"], data.get("generated_states",{})
     except (OSError, ValueError, KeyError):
-        return {}, {}
+        return {}, {}, {}
 
 
 @lru_cache(maxsize=18)
 def character_image(state):
-    assets, fallbacks = _manifest()
+    assets,fallbacks,generated = _manifest()
+    if state in generated:
+        from .scene import PetScene,BUBBLE_BAND
+        scene=PetScene()
+        pose = generated[state]
+        image=QImage(892,1240,QImage.Format_ARGB32_Premultiplied)
+        image.fill(Qt.transparent)
+        with QPainter(image) as painter:
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            painter.translate(0,36-BUBBLE_BAND)
+            scene.paint(painter,scene.animations[pose].duration*.5,
+                        {"animation":{"clip":pose,"t0":0}},2)
+        return image
     for stem in fallbacks.get(state, ()):
         details = assets.get(stem)
         if not details:
@@ -32,7 +44,7 @@ def character_image(state):
         if not image.isNull():
             return image
     if state == "avatar":
-        return QImage(str(ASSETS / "layers" / "tray.png"))
+        return QImage(str(DECOR / "kei_app_mark.svg"))
     return QImage()
 
 

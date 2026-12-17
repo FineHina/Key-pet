@@ -15,44 +15,6 @@
         "archive"
       ]
     },
-    "chibi_default": {
-      "path": "kei_chibi_default.png",
-      "provider": "用户自制并提供",
-      "size": [
-        1024,
-        1024
-      ],
-      "alpha": true,
-      "states": [
-        "success",
-        "workbench"
-      ]
-    },
-    "chibi_happy": {
-      "path": "kei_chibi_happy.png",
-      "provider": "用户自制并提供",
-      "size": [
-        1024,
-        1024
-      ],
-      "alpha": true,
-      "states": [
-        "success"
-      ]
-    },
-    "chibi_sleepy": {
-      "path": "kei_chibi_sleepy.png",
-      "provider": "用户自制并提供",
-      "size": [
-        1024,
-        1024
-      ],
-      "alpha": true,
-      "states": [
-        "rest",
-        "sleepy"
-      ]
-    },
     "dialogue_idle": {
       "path": "kei_dialogue_idle.png",
       "provider": "用户自制并提供",
@@ -225,8 +187,7 @@
       "expression_neutral"
     ],
     "rest": [
-      "expression_rest",
-      "chibi_sleepy"
+      "expression_rest"
     ],
     "complete": [
       "focus_complete",
@@ -254,17 +215,17 @@
       "dnd_quiet",
       "expression_rest"
     ],
-    "success": [
-      "chibi_happy",
-      "chibi_default"
-    ],
+    "success": [],
     "sleepy": [
-      "chibi_sleepy",
       "expression_rest"
     ],
     "workbench": [
-      "chibi_default",
       "stand_default"
     ]
+  },
+  "generated_states": {
+    "success": "delight",
+    "sleepy": "sleep",
+    "workbench": "wave"
   }
 }

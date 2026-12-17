@@ -1,56 +1,64 @@
-"""Regression checks for gray knees, background holes, and layer hit-testing."""
-import importlib.util
+"""Asset integrity and per-pixel input tests for the illustrated character."""
+import os
+import sys
 from pathlib import Path
 import unittest
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from PySide6.QtCore import QPointF
+from PySide6.QtWidgets import QApplication
+from pet.scene import PetScene
 
-import numpy as np
-from PIL import Image
-
-ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("prepare_assets", ROOT / "tools" / "prepare_assets.py")
-assets = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(assets)
+APP=QApplication.instance() or QApplication([])
 
 
 class AlphaTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.raw = np.array(Image.open(ROOT / "assets" / "raw" / "chibi.png").convert("RGBA"))
-        cls.alpha = assets.alpha_from_bg(cls.raw.astype(np.int16))
+    def test_cropped_images_have_visible_content(self):
+        scene=PetScene()
+        for name,(image,alpha,rect) in scene.parts.items():
+            self.assertGreater(alpha.max(),30,name)
+            self.assertEqual(alpha.shape,(image.height(),image.width()))
+            self.assertGreaterEqual(image.width(),2*rect.width())
 
-    def test_both_knees_are_opaque(self):
-        for x, y in ((202, 473), (264, 474)):
-            with self.subTest(x=x, y=y):
-                self.assertEqual(int(self.alpha[y, x]), 255)
+    def test_illustrated_parts_are_loaded_from_the_runtime_atlases(self):
+        parts=PetScene().parts
+        for name in ("bangs","back","torso","hand","boot","relaxed","tablet","cake","tea","gift"):
+            with self.subTest(name=name):
+                _,alpha,_=parts[name]
+                self.assertEqual(alpha.min(),0)
+                self.assertGreater(alpha.max(),230)
 
-    def test_entire_gray_knee_regions_are_preserved(self):
-        gray = np.abs(self.raw[:, :, :3].astype(np.int16) - [98, 97, 96]).sum(axis=2) < assets.BG_TOL
-        labels, _ = assets.ndimage.label(gray)
-        for x, y in ((202, 473), (264, 474)):
-            mask = labels == labels[y, x]
-            with self.subTest(x=x, y=y):
-                self.assertGreater(int(mask.sum()), 100)
-                self.assertTrue(np.all(self.alpha[mask] == 255))
+    def test_reading_hands_stay_on_the_tablet_edges(self):
+        scene=PetScene()
+        for t in (1.5,3,4.5):
+            frame=scene.sample(t,{"focus_quiet":True},.44)
+            parts=[layer for layer in frame.layers if layer.name=="hold"]
+            self.assertEqual(len(parts),2)
+            tablet=next(layer for layer in frame.layers if layer.name=="tablet")
+            for hand in parts:
+                x,y=tablet.transform.inverted()[0].map(hand.transform.map(hand.rect.center())).toTuple()
+                self.assertTrue(155<x<185 or 261<x<291)
+                self.assertTrue(318<y<409)
 
-    def test_background_and_leg_gap_stay_transparent(self):
-        for x, y in ((0, 0), (10, 500), (233, 475), (233, 515)):
-            with self.subTest(x=x, y=y):
-                self.assertEqual(int(self.alpha[y, x]), 0)
+    def test_halo_and_holes(self):
+        frame=PetScene().sample(1,{},1)
+        ring=next(l for l in frame.layers if l.name=="halo")
+        for x,y,region in ((171,72,"halo"),(189,69,None),(264,51,None)):
+            self.assertEqual(frame.hit_region(ring.transform.map(QPointF(x,y))),region)
 
-    def test_enclosed_halo_background_stays_transparent(self):
-        self.assertEqual(int(self.alpha[90, 230]), 0)
+    def test_shadow_and_background_pass_through(self):
+        frame=PetScene().sample(1,{},1)
+        for point in [QPointF(223,684),QPointF(3,300),QPointF(20,5)]:
+            self.assertIsNone(frame.hit_region(point))
 
-    def test_exported_body_and_hit_map_match(self):
-        for name in ("pet", "body"):
-            exported = np.array(Image.open(ROOT / "assets" / "layers" / f"{name}.png"))
-            with self.subTest(layer=name):
-                self.assertEqual(exported.shape, self.raw.shape)
-                np.testing.assert_array_equal(exported[:, :, :3], self.raw[:, :, :3])
-                for x, y in ((202, 473), (264, 474)):
-                    self.assertEqual(int(exported[y, x, 3]), 255)
-                for x, y in ((233, 475), (233, 515)):
-                    self.assertEqual(int(exported[y, x, 3]), 0)
+    def test_both_boots_and_hands_are_clickable(self):
+        frame=PetScene().sample(1,{},1)
+        for name in ("boot","hand"):
+            parts=[l for l in frame.layers if l.name==name]
+            self.assertEqual(len(parts),2)
+            for layer in parts:
+                self.assertEqual(frame.hit_region(layer.transform.map(layer.rect.center())),"body")
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+if __name__=="__main__":
+    unittest.main()

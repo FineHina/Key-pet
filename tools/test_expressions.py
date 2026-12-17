@@ -1,4 +1,4 @@
-"""Original-art grouping, source preservation and unchanged Q-head tests."""
+"""Original-art grouping, source preservation and articulated Q-head tests."""
 import hashlib
 from pathlib import Path
 import random
@@ -73,36 +73,49 @@ class ExpressionTests(unittest.TestCase):
                 source.image(path)
         self.assertLessEqual(len(source._images), 8)
 
-    def test_procedural_head_is_original_for_every_reaction(self):
-        class Recorder:
-            def __init__(self):
-                self.images = []
-            def save(self):
-                pass
-            def restore(self):
-                pass
-            def setWorldTransform(self, *args):
-                pass
-            def drawImage(self, target, image):
-                self.images.append(image)
+    def test_expressions_and_blink_change_rendered_pixels(self):
+        from PySide6.QtGui import QImage,QPainter
+        from PySide6.QtCore import Qt
         scene = PetScene()
-        self.assertFalse(hasattr(scene, "expressions"))
-        for kind in GROUPS:
-            recorder = Recorder()
-            scene.paint(recorder, 1, {"expression": kind, "blink": True,
-                        "reaction": {"kind": "tilt", "t0": 0, "dur": 2}}, .42)
-            self.assertEqual(len(recorder.images), 3)
-            self.assertEqual(recorder.images[-1], scene.head)
+        def render(mood,blink=False):
+            image=QImage(*scene.size_for(.44),QImage.Format_ARGB32_Premultiplied)
+            image.fill(Qt.transparent)
+            with QPainter(image) as painter:
+                scene.paint(painter,1,{"expression":mood,"blink":blink},.44)
+            face=image.copy(66,207,64,46)
+            return hashlib.sha256(face.constBits()).digest()
+        self.assertEqual(len({render(kind) for kind in GROUPS}),8)
+        self.assertNotEqual(render("default"),render("default",True))
 
-    def test_hit_testing_preserved_for_moving_original_head(self):
+    def test_eyelid_clips_iris_without_squashing_or_following_gaze(self):
         scene = PetScene()
-        state = {"sway": 5, "hop_t0": 0, "hop_big": True}
-        for scale in (.25, .42, 1.6):
-            transforms = scene.transforms(.25, state, scale)
-            head = transforms["head"].map(QPointF(207 * scale, 120 + 237 * scale))
-            knee = transforms["body"].map(QPointF(202 * scale, 120 + 473 * scale))
-            self.assertEqual(scene.hit_region(head, .25, state, scale), "head")
-            self.assertEqual(scene.hit_region(knee, .25, state, scale), "body")
+
+        def eyes(closure, gx):
+            frame = scene.sample(.1, {"closure":closure, "gaze":(gx, .5), "head_track":0}, 1)
+            return [layer for layer in frame.layers if layer.name == "iris"]
+
+        opened = eyes(0, -1)
+        partial = eyes(.5, -1)
+        shifted = eyes(.5, 1)
+        self.assertEqual([len(eye) for eye in (opened, partial, shifted)], [2, 2, 2])
+        self.assertEqual(eyes(1, 0), [])
+        for full, half, moved in zip(opened, partial, shifted):
+            self.assertEqual(full.transform, half.transform)
+            self.assertLess(half.clip.boundingRect().height(), full.clip.boundingRect().height())
+            self.assertNotEqual(half.transform, moved.transform)
+            before = half.transform.map(half.clip).boundingRect()
+            after = moved.transform.map(moved.clip).boundingRect()
+            self.assertAlmostEqual(before.left(), after.left())
+            self.assertAlmostEqual(before.right(), after.right())
+
+    def test_hit_testing_preserved_for_moving_head(self):
+        scene=PetScene()
+        for scale in (.25,.44,1.6):
+            frame=scene.sample(.25,{"sway":5,"hop_t0":0,"hop_big":True},scale)
+            for name,region in (("head","head"),("boot","body"),("halo","halo")):
+                layer=next(l for l in frame.layers if l.name==name)
+                point = QPointF(180,48) if name=="halo" else layer.rect.center()
+                self.assertEqual(frame.hit_region(layer.transform.map(point)),region)
 
 
 if __name__ == "__main__":

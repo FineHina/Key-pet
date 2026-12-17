@@ -8,6 +8,7 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from . import config
+from .ai_chat import AiChat
 from .audio import AudioService
 from .calendar_events import CalendarEvents, STARTUP_VOICES
 from .dialogue import DialogueService, TOPICS
@@ -19,7 +20,7 @@ from .notification_policy import NotificationPolicy
 from .reminders import ReminderService
 from .storage import Storage
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(config.ROOT)
 
 
 class AssistantController(QObject):
@@ -48,6 +49,8 @@ class AssistantController(QObject):
         self.audio.changed.connect(self._sync_interaction_subtitle)
         self.shortcuts = ShortcutsService(self.storage)
         self.dialogue = DialogueService(self.audio.library)
+        self.ai_chat = AiChat(self)
+        self.ai_chat.busy_changed.connect(self._thinking)
         self.calendar = CalendarEvents(self.storage, self.settings, wall_clock=wall_clock)
         self._calendar_ready_at = self.mono_clock() + 5
         self._startup_greeted = False
@@ -58,6 +61,7 @@ class AssistantController(QObject):
         self._protected_reaction = None
         self._next_idle_voice = self.mono_clock() + 180
         self._closed = False
+        self._sync_focus_pose(self.focus.snapshot())
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         if start_timer:
@@ -104,6 +108,9 @@ class AssistantController(QObject):
                         focus_milestone = milestone(after - earned, after)
         notifications = focus_notifications + self.reminders.tick()
         if focus_notifications:
+            self._sync_focus_pose(None)
+            if not self.policy.is_dnd() and any(n["kind"] == "focus" for n in focus_notifications):
+                self._apply_interaction_pose(Cue("head_lift", "smile", .95), self.mono_clock())
             self.interaction_changed.emit()
         dnd = self.policy.is_dnd()
         if dnd != self._dnd:
@@ -121,6 +128,8 @@ class AssistantController(QObject):
                 self.storage.mark_presented([item["id"] for item in notifications])
                 self.notification_window.show()
                 self._notify_completed(notifications)
+                if not focus_notifications and not self.pet.state.get("reaction"):
+                    self._apply_interaction_pose(Cue("notice","smile",2.8),self.mono_clock())
         if focus_milestone and not dnd:
             # The existing completion notification owns audio and its caption.
             self._apply_interaction_pose(CUES[focus_milestone[0]], self.mono_clock())
@@ -134,12 +143,12 @@ class AssistantController(QObject):
         if self._closed or self._startup_greeted:
             return
         self._startup_greeted = True
-        blocked = self._automatic_voice_blocked()
-        event = self.calendar.claim(blocked=blocked)
+        blocked = self._automatic_reaction_blocked()
+        event = self.calendar.claim(blocked=blocked or not self.policy.can_voice())
         if blocked:
             return
+        self._greeting_pose()
         if event:
-            self._apply_interaction_pose(Cue("nod", event["category"], 0.9), self.mono_clock())
             self._show_calendar(event, explicit=False, startup=True)
             return
         hour = datetime.fromtimestamp(self.wall_clock()).hour
@@ -149,17 +158,33 @@ class AssistantController(QObject):
             greeting = "下午好"
         else:
             greeting = "晚上好" if hour >= 18 else "你好"
-        self._apply_interaction_pose(Cue("nod", "smile", 0.9), self.mono_clock())
         self._feature_reaction("greeting", "smile", f"{greeting}，欢迎回来。", explicit=False)
 
     def _automatic_voice_blocked(self):
+        return not self.policy.can_voice() or self._automatic_reaction_blocked()
+
+    def _automatic_reaction_blocked(self):
         return bool(
-            not self.policy.can_voice() or not self.pet.isVisible()
+            self.policy.is_dnd() or not self.pet.isVisible()
             or self.focus.snapshot() is not None or self.storage.pending()
             or self.audio.current_id is not None or self.pet.bubbles.active is not None
             or self.pet.state.get("pressed") or self.pet.state.get("dragging")
             or self.pet.state.get("reaction") is not None
+            or self.pet.state.get("animation") or self.pet.state.get("observation")
         )
+
+    def _greeting_pose(self):
+        behaviors = getattr(self.pet, "behaviors", None)
+        if not behaviors or not self.pet.isVisible() or self.policy.is_dnd():
+            return
+        st = behaviors.state
+        if (st["pressed"] or st["dragging"] or st["observation"] or st["animation"]
+                or st["reaction"] or behaviors.previewing or st["focus_quiet"]):
+            return
+        if "wave" in behaviors.animation_clips:
+            behaviors.start_animation("wave", now=self.mono_clock())
+        else:
+            self._apply_interaction_pose(Cue("nod", "smile", .9), self.mono_clock())
 
     def _calendar_tick(self):
         if self.mono_clock() < self._calendar_ready_at:
@@ -287,7 +312,7 @@ class AssistantController(QObject):
             return available[0]
         return None
 
-    def _interaction_feedback(self, event, text, *, previous_points=None, replay=False):
+    def _interaction_feedback(self, event, text, *, previous_points=None, replay=False, item=None):
         if self._closed or self.policy.is_dnd():
             return False
         if previous_points is not None:
@@ -302,6 +327,8 @@ class AssistantController(QObject):
                 or (self.notification_window and self.notification_window.isVisible())):
             return False
         animated = self._apply_interaction_pose(cue, now)
+        if animated and event=="food" and item:
+            self.pet.state["reaction"]["item"] = item
         if busy:
             return False
 
@@ -326,7 +353,7 @@ class AssistantController(QObject):
         self.interaction_changed.emit()
         points = self.interaction.status()[0]
         self._interaction_feedback("rest" if action == "rest" else "food", result[0],
-                                   previous_points=points - result[1])
+                                   previous_points=points - result[1], item=action)
         return result
 
     def give_kei_gift(self, gift_id):
@@ -375,27 +402,45 @@ class AssistantController(QObject):
     def focus_snapshot(self):
         return self.focus.snapshot()
 
-    def start_focus(self, minutes, kind="focus"):
-        result = self.focus.start(minutes, kind=kind)
-        self.settings["focus_minutes" if kind == "focus" else "break_minutes"] = minutes
-        config.save({"focus_minutes" if kind == "focus" else "break_minutes": minutes})
+    def _sync_focus_pose(self, session):
+        behaviors = getattr(self.pet, "behaviors", None)
+        if behaviors:
+            quiet = bool(session and session["kind"] == "focus" and session["state"] == "running")
+            behaviors.set_focus_quiet(quiet, self.mono_clock())
+
+    def start_focus(self, minutes, kind="focus", *, save_preference=True, replace_id=None):
+        with self.storage.transaction():
+            if replace_id is not None:
+                current = self.focus.snapshot()
+                if not current or current["id"] != replace_id:
+                    raise ValueError("原计时已结束或更换，请重新发出指令。")
+                self.focus.cancel()
+            result = self.focus.start(minutes, kind=kind)
+        if save_preference:
+            key = "focus_minutes" if kind == "focus" else "break_minutes"
+            config.save({key: minutes})
+            self.settings[key] = minutes
         scene = "focus_start" if kind == "focus" else "break_start"
+        self._sync_focus_pose(result)
+        if kind == "focus" and not self.policy.is_dnd():
+            self._apply_interaction_pose(Cue("nod", "default", .72), self.mono_clock())
         self._feature_reaction(scene, "default", "专注开始。" if kind == "focus" else "开始休息。")
         self.changed.emit()
         return result
 
     def pause_focus(self):
-        self.focus.pause()
+        self._sync_focus_pose(self.focus.pause())
         self._feature_reaction("focus_pause", "default", "计时已暂停。")
         self.changed.emit()
 
     def resume_focus(self):
-        self.focus.resume()
+        self._sync_focus_pose(self.focus.resume())
         self._feature_reaction("focus_resume", "default", "继续计时。")
         self.changed.emit()
 
     def cancel_focus(self):
         self.focus.cancel()
+        self._sync_focus_pose(None)
         self.audio.stop()
         self.changed.emit()
 
@@ -446,6 +491,11 @@ class AssistantController(QObject):
         self._dnd = self.policy.is_dnd()
         self.changed.emit()
 
+    def update_ai_settings(self, settings):
+        config.save({"ai_chat": settings})
+        self.settings["ai_chat"] = settings
+        self.changed.emit()
+
     def voice_entries(self):
         return self.audio.library.entries()
 
@@ -467,6 +517,10 @@ class AssistantController(QObject):
                 active["voice_id"] = entry["id"]
                 active["dur"] = max(5, float(entry["duration"]) + .5)
         result = dict(active, topic=reply.get("topic"))
+        if result["topic"] == "greeting":
+            self._greeting_pose()
+        elif self._ai_reaction_allowed():
+            self._apply_interaction_pose(Cue("nod",reply["category"],1.6), now)
         self._last_reaction = active
         if user:
             self.dialogue.remember(user, result)
@@ -476,6 +530,52 @@ class AssistantController(QObject):
     def chat(self, text):
         reply = self.dialogue.message(text)
         return self._show_dialogue_reply(reply, user=text)
+
+    def _ai_reaction_allowed(self):
+        return (self.pet.isVisible() and not self.policy.is_dnd()
+                and not (self.audio.current_priority > 0 and self.audio.current_id is not None))
+
+    def _thinking(self, busy):
+        st = getattr(self.pet, "state", None)
+        if st is None:
+            return
+        st["thinking"] = None
+        behaviors = getattr(self.pet,"behaviors",None)
+        if (busy and behaviors and self._ai_reaction_allowed() and not st.get("observation")
+                and not st.get("pressed") and not st.get("dragging")
+                and not behaviors.animation_previewing and not behaviors.previewing):
+            behaviors.stop_animation()
+            st["idle_action"] = None
+            st["thinking"] = self.mono_clock()
+
+    def begin_image_pose(self, ticket):
+        behaviors = getattr(self.pet, "behaviors", None)
+        if behaviors and self._ai_reaction_allowed():
+            behaviors.begin_observation(ticket, self.mono_clock())
+
+    def end_image_pose(self, ticket):
+        behaviors = getattr(self.pet, "behaviors", None)
+        return bool(behaviors and behaviors.finish_observation(ticket, self.mono_clock()))
+
+    def show_ai_chat_reply(self, text, expression="default", *, image_ticket=None):
+        observed = image_ticket is not None and self.end_image_pose(image_ticket)
+        if not self._ai_reaction_allowed():
+            return
+        pose = None
+        if observed:
+            pose = {"smile": "warm_nod", "happy": "warm_nod", "curious": "tilt",
+                    "embarrassed": "embarrassed", "cry": "relax"}.get(expression)
+        elif image_ticket is None:
+            pose = "nod"
+        if expression == "curious":
+            expression = "default"
+        if pose and not getattr(self.pet, "state", {}).get("reaction"):
+            self._apply_interaction_pose(Cue(pose, expression, .85), self.mono_clock())
+        excerpt = " ".join(text.split())[:85]
+        self.pet.bubbles.show(expression, self.mono_clock(), 5)
+        active = self.pet.bubbles.active
+        active.update(text=excerpt + ("…" if len(text) > 85 else ""))
+        self._last_reaction = active
 
     def dialogue_topic(self, topic):
         return self._show_dialogue_reply(self.dialogue.topic(topic), user=TOPICS[topic]["name"])
@@ -498,8 +598,11 @@ class AssistantController(QObject):
         if startup and entry is None:
             entry = library.choose("greeting", self.settings)
         text = event["text"] + ("\n" + entry["text"] if entry else "")
-        return self._show_dialogue_reply({"text": text, "category": event["category"],
-                                         "voice": entry, "topic": event["topic"]}, explicit=explicit)
+        result = self._show_dialogue_reply({"text": text, "category": event["category"],
+                                            "voice": entry, "topic": event["topic"]}, explicit=explicit)
+        if self._ai_reaction_allowed():
+            self._apply_interaction_pose(Cue("calendar","happy",3.4), self.mono_clock())
+        return result
 
     def trigger_today_event(self):
         event = self.calendar.today()
@@ -564,6 +667,7 @@ class AssistantController(QObject):
             return
         self._closed = True
         self.timer.stop()
+        self.ai_chat.cancel()
         self.audio.shutdown()
         if self.interaction_window:
             self.interaction_window.close()

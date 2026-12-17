@@ -53,13 +53,15 @@ class ReactionCard(QWidget):
         return bounds.toAlignedRect()
 
     def sync(self, reaction, now, scale=0.42):
-        if (reaction is None or not self.pet.isVisible()
+        mode = getattr(self.pet,"card_mode","full")
+        if (mode=="off" or reaction is None or not self.pet.isVisible()
+                or (mode=="text" and not reaction.get("text"))
                 or now >= reaction["t0"] + reaction["dur"]):
             self.active = None
             self.hide()
             return
         self.active = reaction
-        path = reaction.get("image")
+        path = reaction.get("image") if mode=="full" else None
         if path != self._image_path:
             self.image = self.expressions.image(path) if path else QImage()
             self._image_path = path
@@ -69,13 +71,15 @@ class ReactionCard(QWidget):
         width = min(max(200, round(240 * (scale / 0.42) ** .2)), max(100, available.width() - 20))
         image_width = (width - 24) * 0.5
         image_height = min(image_width, max(80, available.height() - 115))
+        if mode=="text":
+            image_height = 0
         self._font.setPixelSize(14)
         metrics = QFontMetricsF(self._font)
         text = self.display_text()
         text_bounds = metrics.boundingRect(QRectF(0, 0, width - 32, 240), Qt.TextWordWrap, text)
         text_height = min(160, max(28, round(text_bounds.height()) + 12))
         height = min(available.height() - 16, image_height + text_height + 55)
-        self.setFixedSize(width, max(80, height))
+        self.setFixedSize(width, max(80, round(height)))
         self._image_rect = QRectF((width - image_width) / 2, 31, image_width,
                                   min(image_height, height - text_height - 43))
         self._text_rect = QRectF(16, self._image_rect.bottom() + 8, width - 32, text_height)

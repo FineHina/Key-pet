@@ -36,6 +36,26 @@ class AudioTests(unittest.TestCase):
         self.play.stop()
         self.audio.deleteLater()
 
+    def test_mouth_amplitude_tracks_silence_and_audio_stop(self):
+        from PySide6.QtMultimedia import QAudioBuffer,QAudioFormat
+        fmt=QAudioFormat()
+        fmt.setChannelCount(1)
+        fmt.setSampleRate(44100)
+        fmt.setSampleFormat(QAudioFormat.Int16)
+        self.audio._amplitude(QAudioBuffer(bytes(320),fmt))
+        self.assertEqual(self.audio._level,0)
+        self.audio._amplitude(QAudioBuffer(bytes([255,46])*160,fmt))
+        self.assertGreater(self.audio._level,.5)
+        self.assertEqual(self.audio.mouth_level(),0)
+        self.audio.current_id="voice"
+        with patch.object(self.audio.player,"isPlaying",return_value=True):
+            if hasattr(self.audio,"buffers"):
+                self.assertGreater(self.audio.mouth_level(),.5)
+                self.now+=.3
+                self.assertEqual(self.audio.mouth_level(),0)
+            self.audio.stop()
+            self.assertEqual(self.audio.mouth_level(),0)
+
     def test_one_voice_rate_limit_and_no_backlog(self):
         entry = self.audio.library.choose("smile", self.settings)
         self.assertTrue(self.audio.play(entry, "r1", "smile"))

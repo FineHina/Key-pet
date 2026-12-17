@@ -7,7 +7,12 @@ import time
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, QUrl, Signal
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QAudioFormat
+import numpy as np
+try:
+    from PySide6.QtMultimedia import QAudioBufferOutput
+except ImportError:  # PySide 6.6 and 6.7
+    QAudioBufferOutput = None
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -78,6 +83,12 @@ class AudioService(QObject):
         self.output = QAudioOutput(self)
         self.player = QMediaPlayer(self)
         self.player.setAudioOutput(self.output)
+        self._level = 0.
+        self._level_time = 0.
+        if QAudioBufferOutput is not None:
+            self.buffers = QAudioBufferOutput(self)
+            self.player.setAudioBufferOutput(self.buffers)
+            self.buffers.audioBufferReceived.connect(self._amplitude)
         self.player.errorOccurred.connect(self._error)
         self.player.mediaStatusChanged.connect(self._status)
         self.current_id = None
@@ -89,6 +100,28 @@ class AudioService(QObject):
         self.last_by_scene = {}
         self.error = self.library.error
         self.apply_settings()
+
+    def _amplitude(self, buffer):
+        fmt = QAudioFormat.SampleFormat
+        dtype = {fmt.Float:"float32", fmt.Int16:"int16", fmt.Int32:"int32", fmt.UInt8:"uint8"}.get(
+            buffer.format().sampleFormat())
+        if not dtype or not buffer.isValid() or not buffer.sampleCount():
+            return
+        samples = np.frombuffer(buffer.constData(),dtype=dtype,count=buffer.sampleCount())
+        data = samples[::4].astype(np.float32)
+        if dtype == "uint8":
+            data -= 128
+        if dtype != "float32":
+            data /= float(2**(samples.itemsize*8-1))
+        self._level = min(1.,float(np.sqrt(np.mean(data*data)))*6)
+        self._level_time = self.clock()
+
+    def mouth_level(self):
+        if not self.current_id or not self.player.isPlaying() or self.output.isMuted():
+            return 0.
+        if QAudioBufferOutput is None:
+            return (0.,.2,.6,.23)[self.player.position()//103 % 4]
+        return self._level if self.clock()-self._level_time<.15 else 0.
 
     def apply_settings(self):
         self.output.setVolume(self.policy.settings.get("voice_volume", 35) / 100)
@@ -145,6 +178,7 @@ class AudioService(QObject):
         self.player.stop()
         self._generation += 1
         self.error = None
+        self._level = 0.
         self.current_id = entry["id"]
         self.current_reaction = reaction_id
         self.current_priority = level

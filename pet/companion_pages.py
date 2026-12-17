@@ -5,19 +5,27 @@ Integration: tabs.addTab(DialoguePage(controller), "聊天 / 纪念日") and
 """
 from collections import deque
 from datetime import date, datetime
+import math
 import re
 
-from PySide6.QtCore import QEvent, QFileInfo, QRectF, Signal, QSignalBlocker, QSize, Qt
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor
+from PySide6.QtCore import QBuffer, QEvent, QFileInfo, QIODevice, QRectF, Signal, QSignalBlocker, QSize, Qt
+from PySide6.QtGui import (
+    QColor, QImage, QKeySequence, QPainter, QPixmap, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor,
+)
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFileIconProvider, QFormLayout, QGridLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu,
     QMessageBox, QPushButton, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
     QTextEdit, QVBoxLayout, QWidget,
 )
 
+from .ai_chat import VisionReply
+from .ai_settings import render_card
+from .ai_settings_dialog import AiSettingsDialog
+from .ai_tools import ToolResult
 from .character_art import CharacterArt
+from .chat_image import ChatImage, MAX_IMAGE_EDGE
 from .ui_theme import CONTROL_GAP, PAGE_MARGIN, card, colors, icon, label, scroll_body
 
 
@@ -176,7 +184,7 @@ class _DialogueHistory(QTextEdit):
 
 
 class DialoguePage(QWidget):
-    """Local, non-AI dialogue with at most 30 exchanges / 60 plain-text lines.
+    """Local or AI dialogue with at most 30 exchanges.
 
     Public widgets: topic_buttons (topic ID -> QPushButton), history, input,
     send_button, clear_button, birthday_input, auto_checkbox, save_button,
@@ -186,6 +194,9 @@ class DialoguePage(QWidget):
     def __init__(self, controller, parent=None):
         super().__init__(parent)
         self.controller = controller
+        self.ai = getattr(controller, "ai_chat", None)
+        self._ai_result = None
+        self._draft_image = None
         self._history = deque(maxlen=30)
         self._event = None
         self._settings_snapshot = {}
@@ -197,9 +208,17 @@ class DialoguePage(QWidget):
         identity_row.addWidget(CharacterArt("avatar", 42))
         name = QVBoxLayout()
         name.setSpacing(0)
-        name.addWidget(label("日常对话 · KEI", "heading"))
-        name.addWidget(label("本地话题 · 非 AI", "muted"))
+        self.identity_title = label("日常对话 · KEI", "heading")
+        self.identity_subtitle = label("本地话题 · 非 AI", "muted")
+        name.addWidget(self.identity_title)
+        name.addWidget(self.identity_subtitle)
         identity_row.addLayout(name, 1)
+        if self.ai is not None:
+            self.ai_mode = QComboBox()
+            self.ai_mode.setObjectName("ai_mode")
+            self.ai_mode.addItems(["本地陪伴", "AI 对话"])
+            self.ai_mode.currentIndexChanged.connect(self._switch_ai)
+            identity_row.addWidget(self.ai_mode)
         if hasattr(controller, "open_interaction"):
             identity_row.addWidget(_button("互动", "interaction", lambda: controller.open_interaction()))
         identity_row.addWidget(_button("纪念日", "calendar", self._open_calendar))
@@ -209,6 +228,8 @@ class DialoguePage(QWidget):
         menu = QMenu(more)
         if hasattr(controller, "audition"):
             menu.addMenu(self.replay_menu)
+        if self.ai is not None:
+            menu.addAction("AI 设置与角色卡…", self._open_ai_settings)
         self.clear_button = _button("清空记录", "clear_button", self._confirm_clear)
         menu.addAction("清空记录…", self.clear_button.click)
         more.setMenu(menu)
@@ -229,14 +250,27 @@ class DialoguePage(QWidget):
         empty, empty_box = card(margin=5)
         empty_box.addStretch()
         empty_box.addWidget(CharacterArt("chat", 150, 137), alignment=Qt.AlignCenter)
-        empty_hint = label("选择一个话题，或输入想聊的内容。", "muted")
-        empty_hint.setWordWrap(False)
-        empty_hint.setAlignment(Qt.AlignCenter)
-        empty_box.addWidget(empty_hint)
+        self.empty_hint = label("选择一个话题，或输入想聊的内容。", "muted")
+        self.empty_hint.setTextFormat(Qt.PlainText)
+        self.empty_hint.setWordWrap(True)
+        self.empty_hint.setAlignment(Qt.AlignCenter)
+        empty_box.addWidget(self.empty_hint)
         empty_box.addStretch()
         self.transcript.addWidget(empty)
         self.transcript.setCurrentWidget(empty)
         layout.addWidget(self.transcript, 1)
+        if self.ai is not None:
+            self.ai_card, result_box = card(margin=9)
+            self.ai_card.setObjectName("ai_tool_result")
+            self.ai_card_title = label("", "heading")
+            self.ai_card_title.setTextFormat(Qt.PlainText)
+            self.ai_card_text = _label()
+            result_box.addWidget(self.ai_card_title)
+            result_box.addWidget(self.ai_card_text)
+            self.ai_actions = QHBoxLayout()
+            result_box.addLayout(self.ai_actions)
+            self.ai_card.hide()
+            layout.addWidget(self.ai_card)
         topics = QGridLayout()
         topics.setSpacing(5)
         self.topic_buttons = {}
@@ -247,16 +281,43 @@ class DialoguePage(QWidget):
             self.topic_buttons[topic] = button
             topics.addWidget(button, index // 4, index % 4)
         layout.addLayout(topics)
+        if self.ai is not None:
+            self.image_preview, preview_box = card(margin=8)
+            preview_row = QHBoxLayout()
+            self.image_thumbnail = _label()
+            self.image_thumbnail.setAccessibleName("待发送的图片")
+            preview_row.addWidget(self.image_thumbnail)
+            preview_row.addWidget(label("图片已附上，点击发送后交给当前 AI 服务。", "muted"), 1)
+            preview_row.addWidget(_button("移除", "remove_image", self._remove_image))
+            preview_box.addLayout(preview_row)
+            self.image_preview.hide()
+            layout.addWidget(self.image_preview)
         row = QHBoxLayout()
         self.input = QLineEdit()
         self.input.setObjectName("input")
         self.input.setMaxLength(500)
         self.input.setPlaceholderText("说点什么吧（最多 500 字，回车发送）")
         self.input.returnPressed.connect(self._send)
+        if self.ai is not None:
+            self.image_button = _button("添加图片", "attach_image", self._pick_image)
+            self.image_button.setToolTip("选择图片，也可以粘贴截图或拖入图片")
+            row.addWidget(self.image_button)
+            self.setAcceptDrops(True)
+            self.input.installEventFilter(self)
+            self.history.viewport().setAcceptDrops(True)
+            self.history.viewport().installEventFilter(self)
         row.addWidget(self.input, 1)
         self.send_button = _button("发送", "send_button", self._send)
         self.send_button.setProperty("role", "primary")
         row.addWidget(self.send_button)
+        if self.ai is not None:
+            self.ai_cancel = _button("取消请求", "ai_cancel", self.stop_ai)
+            self.ai_retry = _button("重试", "ai_retry", self._retry_ai)
+            self.ai_retry.setToolTip("重新发送上一次失败的消息")
+            self.ai_cancel.hide()
+            self.ai_retry.hide()
+            row.addWidget(self.ai_cancel)
+            row.addWidget(self.ai_retry)
         layout.addLayout(row)
         footer = QHBoxLayout()
         self.status_label = _label()
@@ -291,6 +352,11 @@ class DialoguePage(QWidget):
         close.clicked.connect(self.calendar_dialog.close)
         form.addRow(close)
         self._load_settings()
+        if self.ai is not None:
+            self.ai.completed.connect(self._ai_completed)
+            self.ai.failed.connect(self._ai_failed)
+            self.ai.busy_changed.connect(self._ai_busy)
+            self._sync_ai_mode()
         controller.changed.connect(self.refresh)
         self.refresh()
 
@@ -327,6 +393,7 @@ class DialoguePage(QWidget):
             self._event = None
             self.event_button.setEnabled(False)
             self.event_label.setText(f"无法读取今日纪念：{error}")
+        self._refresh_ai_focus()
 
     def _respond(self, user_text, method, *args):
         try:
@@ -343,11 +410,15 @@ class DialoguePage(QWidget):
             _warn(self, error)
             return False
         voice_id = reaction.get("voice_id") if isinstance(reaction, dict) else None
-        self._history.append((_line(user_text, 500), _line(text), voice_id, datetime.now()))
+        self._append_exchange(user_text, text, voice_id, notice)
+        return True
+
+    def _append_exchange(self, user_text, text, voice_id=None, notice="", image=None):
+        self._history.append((_line(user_text, 500), _line(text), voice_id, datetime.now(), image))
         self._render_history()
         self.transcript.setCurrentWidget(self.history)
         self.replay_menu.clear()
-        for _, reply, voice_id, _ in reversed(self._history):
+        for _, reply, voice_id, _, _ in reversed(self._history):
             if voice_id and hasattr(self.controller, "audition"):
                 self.replay_menu.addAction(reply[:34] + ("…" if len(reply) > 34 else ""),
                                            lambda checked=False, i=voice_id: self._replay(i))
@@ -355,7 +426,261 @@ class DialoguePage(QWidget):
         scrollbar = self.history.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
         self.status_label.setText(str(notice) if notice else "")
+
+    def _sync_ai_mode(self):
+        settings = self.ai.settings
+        enabled = settings["enabled"]
+        character = render_card(settings["card"])
+        with QSignalBlocker(self.ai_mode):
+            self.ai_mode.setCurrentIndex(int(enabled))
+        self.identity_title.setText(character["name"] if enabled else "日常对话 · KEI")
+        self.identity_title.setTextFormat(Qt.PlainText)
+        self.identity_subtitle.setVisible(not enabled)
+        self.image_button.setVisible(enabled)
+        self.input.setPlaceholderText("发消息、粘贴截图或拖入图片" if enabled else
+                                      "说点什么吧（最多 500 字，回车发送）")
+        self.empty_hint.setText((character["first_mes"] or "发一条消息开始对话。")
+                                if enabled else "选择一个话题，或输入想聊的内容。")
+        for button in self.topic_buttons.values():
+            button.setVisible(not enabled)
+
+    def _switch_ai(self, index):
+        if index == 1 and not self.ai.settings["model"]:
+            self._sync_ai_mode()
+            if self._open_ai_settings() and self.ai.settings["model"]:
+                self.ai_mode.setCurrentIndex(1)
+            return
+        try:
+            self.ai.set_enabled(index == 1)
+        except (OSError, ValueError) as error:
+            self._sync_ai_mode()
+            self.status_label.setText(str(error))
+        else:
+            self._clear()
+            self._sync_ai_mode()
+
+    def _open_ai_settings(self):
+        dialog = AiSettingsDialog(self.ai, self)
+        saved = dialog.exec() == QDialog.Accepted
+        dialog.deleteLater()
+        if saved:
+            self._clear()
+            self._sync_ai_mode()
+            self.status_label.setText("AI 设置已保存。")
+        return saved
+
+    def _ai_busy(self, busy):
+        self.send_button.setEnabled(not busy)
+        self.ai_cancel.setVisible(busy)
+        if busy:
+            self.ai_retry.hide()
+            self.status_label.setText("正在等待回复…")
+
+    def _ai_failed(self, reason):
+        self.status_label.setText(reason)
+        image = self.ai.retry_image
+        self.ai_retry.setVisible(bool(self.ai.retry_text or image))
+        if image is not None and self._draft_image is None and not self.input.text():
+            self._set_draft_image(image)
+            self.input.setText(self.ai.retry_text)
+        failure = ToolResult("AI 暂不可用", reason)
+        self._set_ai_card(failure)
+        self.ai_actions.addWidget(_button("使用本地陪伴", "ai_offline",
+                                          lambda: self.ai_mode.setCurrentIndex(0)))
+
+    def _send_ai(self, text, image=None):
+        if self.ai.busy:
+            return False
+        self._set_ai_card(None)
+        self.ai_retry.hide()
+        sent = self.ai.send(text, image)
+        if sent and image is not None and self.ai.busy:
+            self.status_label.setText("正在看图…")
+        return sent
+
+    def _retry_ai(self):
+        text = self.ai.retry_text
+        image = self.ai.retry_image
+        same_draft = self._draft_image is image and self.input.text().strip() == text
+        if (text or image is not None) and self._send_ai(text, image) and same_draft:
+            self.input.clear()
+            self._set_draft_image(None)
+
+    def _set_draft_image(self, image):
+        self._draft_image = image
+        if image is None:
+            self.image_thumbnail.clear()
+        else:
+            pixmap = QPixmap.fromImage(QImage.fromData(image.data))
+            self.image_thumbnail.setPixmap(pixmap.scaled(104, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.image_preview.setVisible(image is not None)
+
+    def _remove_image(self):
+        if self._draft_image is self.ai.retry_image:
+            self.ai.discard_retry()
+            self.ai_retry.hide()
+        self._set_draft_image(None)
+
+    def _pick_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择一张图片", "",
+                                             "图片 (*.png *.jpg *.jpeg *.webp)")
+        if path:
+            self._attach_image(lambda: ChatImage.from_file(path))
+
+    def _attach_image(self, load):
+        try:
+            image = load()
+        except ValueError as error:
+            self.status_label.setText(str(error))
+        else:
+            self._set_draft_image(image)
+            self.status_label.clear()
+
+    @staticmethod
+    def _image_from_mime(mime):
+        image = mime.imageData()
+        if isinstance(image, QPixmap):
+            image = image.toImage()
+        if not isinstance(image, QImage) or image.isNull():
+            raise ValueError("无法读取剪贴板中的图片。")
+        if max(image.width(), image.height()) > MAX_IMAGE_EDGE:
+            image = image.scaled(MAX_IMAGE_EDGE, MAX_IMAGE_EDGE, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        buffer = QBuffer()
+        if not buffer.open(QIODevice.WriteOnly) or not image.save(buffer, "PNG"):
+            raise ValueError("无法准备这张图片。")
+        return ChatImage.from_bytes(bytes(buffer.data()))
+
+    def _image_drag(self, event):
+        if self.ai is None or not self.ai.settings["enabled"]:
+            return False
+        mime = event.mimeData()
+        paths = [url.toLocalFile() for url in mime.urls() if url.isLocalFile()
+                 and QFileInfo(url.toLocalFile()).suffix().lower() in ("png", "jpg", "jpeg", "webp")]
+        if not paths and not mime.hasImage():
+            return False
+        # Chat copies a preview and leaves the source file where it was.
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+        if event.type() == QEvent.Drop:
+            if len(paths) > 1:
+                self.status_label.setText("每条消息可以发送一张图片，请只拖入一张。")
+            elif paths:
+                self._attach_image(lambda: ChatImage.from_file(paths[0]))
+            else:
+                self._attach_image(lambda: self._image_from_mime(mime))
         return True
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.DragEnter, QEvent.Drop) and self._image_drag(event):
+            return True
+        if watched is self.input and event.type() == QEvent.KeyPress and event.matches(QKeySequence.Paste):
+            if self.ai.settings["enabled"]:
+                mime = QApplication.clipboard().mimeData()
+                if mime is not None and mime.hasImage():
+                    self._attach_image(lambda: self._image_from_mime(mime))
+                    return True
+        return super().eventFilter(watched, event)
+
+    def dragEnterEvent(self, event):
+        if not self._image_drag(event):
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        if not self._image_drag(event):
+            super().dropEvent(event)
+
+    def stop_ai(self):
+        if self.ai is None:
+            return
+        busy = self.ai.busy
+        self.ai.cancel()
+        self.ai_retry.hide()
+        if self._ai_result and self._ai_result.choices:
+            self._set_ai_card(None)
+        if busy:
+            self.status_label.setText("已取消请求。")
+
+    def _ai_completed(self, user, result):
+        if isinstance(result, ToolResult):
+            self._append_exchange(user, result.title + " · " + result.text)
+            self._set_ai_card(result)
+        elif isinstance(result, VisionReply):
+            image = QImage.fromData(result.image.data)
+            thumb = image.scaled(220, 140, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self._append_exchange(user, result.text, image=thumb)
+            self._set_ai_card(None)
+        else:
+            self._append_exchange(user, result)
+            self._set_ai_card(None)
+
+    def _set_ai_card(self, result):
+        self._ai_result = result
+        while self.ai_actions.count():
+            widget = self.ai_actions.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        if result is None:
+            self.ai_card.hide()
+            return
+        self.ai_card_title.setText(result.title)
+        self.ai_card_text.setText(result.text)
+        if result.choices:
+            labels = [choice[0] for choice in result.choices]
+            if len(labels) == 1 and result.title == "请确认操作":
+                self.ai_actions.addWidget(_button(labels[0], "ai_confirm",
+                                                  lambda: self.ai.choose(result, 0, labels[0])))
+            else:
+                selector = QComboBox()
+                selector.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                selector.setMinimumContentsLength(14)
+                selector.addItems(labels)
+                selector.setToolTip(labels[0])
+                selector.currentTextChanged.connect(selector.setToolTip)
+                self.ai_actions.addWidget(selector, 1)
+                self.ai_actions.addWidget(_button(
+                    result.choices[0][2] or "确认", "ai_confirm",
+                    lambda: self.ai.choose(result, selector.currentIndex(), selector.currentText())))
+            self.ai_actions.addWidget(_button("放弃", "ai_dismiss", self._dismiss_ai_choices))
+        self.ai_focus_button = None
+        if result.focus_id is not None:
+            self.ai_focus_button = _button("", "ai_focus_control", self._control_ai_focus)
+            self.ai_actions.addWidget(self.ai_focus_button)
+        if result.section:
+            self.ai_actions.addWidget(_button(
+                "打开" + result.section, "ai_open_section",
+                lambda: self.controller.open_panel(result.section)))
+        self.ai_card.show()
+        self._refresh_ai_focus()
+
+    def _dismiss_ai_choices(self):
+        self.ai.dismiss_choices()
+        self._set_ai_card(None)
+        self.status_label.setText("已放弃本次操作。")
+
+    def _refresh_ai_focus(self):
+        if self._ai_result is None or self._ai_result.focus_id is None:
+            return
+        current = self.controller.focus_snapshot()
+        active = bool(current and current["id"] == self._ai_result.focus_id)
+        self.ai_focus_button.setVisible(active)
+        if active:
+            seconds = max(0, math.ceil(current["remaining"]))
+            kind = "休息" if current["kind"] == "break" else "专注"
+            paused = current["state"] == "paused"
+            self.ai_card_text.setText(f"{kind}{'已暂停' if paused else '进行中'} · "
+                                      f"{seconds // 60:02d}:{seconds % 60:02d}")
+            self.ai_focus_button.setText("继续" if paused else "暂停")
+        else:
+            self.ai_card_text.setText("这轮计时已结束。")
+
+    def _control_ai_focus(self):
+        focus_id = self._ai_result.focus_id
+        current = self.controller.focus_snapshot()
+        if current and current["id"] == focus_id:
+            paused = current["state"] == "paused"
+            self.ai.focus_control("resume_focus" if paused else "pause_focus",
+                                  focus_id, "继续计时" if paused else "暂停计时")
 
     def _render_history(self):
         bar = self.history.verticalScrollBar()
@@ -369,7 +694,7 @@ class DialoguePage(QWidget):
         last_stamp = None
         self.history.voices.clear()
         self.history.timestamps.clear()
-        for user, reply, voice, moment in self._history:
+        for turn, (user, reply, voice, moment, image) in enumerate(self._history):
             for is_user, text in ((True, user), (False, reply)):
                 timestamp = is_user and (last_stamp is None or (moment - last_stamp).total_seconds() >= 300)
                 block = QTextBlockFormat()
@@ -391,7 +716,12 @@ class DialoguePage(QWidget):
                     last_stamp = moment
                 if voice and not is_user:
                     self.history.voices[cursor.blockNumber()] = voice
-                cursor.insertText(text, style)
+                if is_user and image is not None:
+                    cursor.insertImage(image, f"kei-chat-image-{turn}")
+                    if text:
+                        cursor.insertText("\u2028", style)
+                if text:
+                    cursor.insertText(text, style)
         end = self.history.document().characterCount() - 1
         cursor.setPosition(min(anchor, end))
         cursor.setPosition(min(caret, end), QTextCursor.KeepAnchor)
@@ -406,23 +736,35 @@ class DialoguePage(QWidget):
 
     def _send(self):
         text = self.input.text().strip()
-        if not text:
+        if not text and self._draft_image is None:
             _warn(self, "请先输入聊天内容。", input_issue=True)
             return
-        if self._respond(text, self.controller.chat, text):
+        sent = (self._send_ai(text, self._draft_image) if self.ai is not None and self.ai.settings["enabled"]
+                else self._respond(text, self.controller.chat, text))
+        if sent:
             self.input.clear()
+            if self.ai is not None:
+                self._set_draft_image(None)
 
     def _topic(self, topic):
         title = dict(TOPICS)[topic]
         self._respond("话题：" + title, self.controller.dialogue_topic, topic)
 
     def _confirm_clear(self):
-        if self._history and QMessageBox.question(
+        if (self._history or self._draft_image is not None
+                or (self.ai is not None and self.ai.busy)) and QMessageBox.question(
                 self, "清空对话", "清空本次对话记录？",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
             self._clear()
 
     def _clear(self):
+        if self.ai is not None:
+            self.ai.clear()
+            self.ai_retry.hide()
+            self._set_draft_image(None)
+            self._set_ai_card(None)
+        if hasattr(self.controller, "dialogue"):
+            self.controller.dialogue.clear()
         self._history.clear()
         self._render_history()
         self.transcript.setCurrentIndex(1)

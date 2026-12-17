@@ -36,8 +36,7 @@ class WindowTests(unittest.TestCase):
         for name in ("press", "release", "click", "double_click", "long_press", "hover", "drag_start", "drag_end", "cancel"):
             self.win.bus.on(name, getattr(self.win.behaviors, "on_" + name))
             self.win.bus.on(name, lambda event=name, **payload: self.seen.append(event))
-        self.point = self.win.scene.transforms(self.now, self.win.state, self.win.s)["head"].map(
-            QPointF(207 * self.win.s, 120 + 237 * self.win.s))
+        self.point = QPointF(223*self.win.s, 120+235*self.win.s)
         self.win._region = lambda gp, now=None: "head"
 
     def tearDown(self):
@@ -119,7 +118,7 @@ class WindowTests(unittest.TestCase):
             self.win.state, self.win.bubbles, clock=lambda: self.now,
             animation_clips=metadata)
         self.win.scene.animations.clips = {
-            name: type("Clip", (), {"name": name, "label": data["label"],
+            name: type("Clip", (), {"name": name, "label": data["label"],"duration":data["duration"],
                                     "sample": lambda self, elapsed: None})()
             for name, data in metadata.items()
         }
@@ -189,7 +188,7 @@ class WindowTests(unittest.TestCase):
             self.win.state, self.win.bubbles, clock=lambda: self.now,
             animation_clips=self.win.scene.animations.metadata)
         self.win.behaviors.on_double_click("body", now=self.now)
-        self.assertEqual(self.win.state["animation"]["clip"], "action_1")
+        self.assertEqual(self.win.state["animation"]["clip"], "delight")
         active = self.win.bubbles.active
         self.assertEqual(active["category"], "happy")
         self.assertTrue(active["text"])
@@ -197,7 +196,7 @@ class WindowTests(unittest.TestCase):
         self.win.show()
         self.win.reaction_card.sync(active, self.now + .1, self.win.s)
         self.assertTrue(self.win.reaction_card.isVisible())
-        self.assertEqual(self.win.state["animation"]["clip"], "action_1")
+        self.assertEqual(self.win.state["animation"]["clip"], "delight")
         self.win.hide()
         self.assertFalse(self.win.reaction_card.isVisible())
         self.save.assert_not_called()

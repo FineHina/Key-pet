@@ -5,9 +5,12 @@ import math
 import os
 import re
 import tempfile
+import sys
 from collections.abc import Mapping
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if getattr(sys,"frozen",False):
+    ROOT=os.path.dirname(sys.executable)
 PATH = os.path.join(ROOT, "config.json")
 
 DEFAULTS = {
@@ -31,12 +34,16 @@ DEFAULTS = {
     "focus_minutes": 25,
     "break_minutes": 5,
     "assistant_theme": "system",
+    "wander": False,
+    "idle_v3": True,
+    "battery_saver": False,
+    "card_mode": "text",
 }
 
 _BOOLEAN_KEYS = {
     "voice_enabled", "mute", "dark_angry_voice", "dnd",
     "hover_voice", "idle_voice", "assistant_open_voice", "calendar_events_enabled",
-    "quiet_hours_enabled", "fullscreen_dnd",
+    "quiet_hours_enabled", "fullscreen_dnd", "wander", "idle_v3", "battery_saver",
 }
 _TIME_PATTERN = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 
@@ -69,6 +76,8 @@ def validate(settings):
     for key in ("quiet_start", "quiet_end"):
         if not isinstance(cfg[key], str) or not _TIME_PATTERN.fullmatch(cfg[key]):
             raise ValueError(f"{key} must use HH:MM (00:00 through 23:59)")
+    if cfg["card_mode"] not in ("text", "full", "off"):
+        raise ValueError("Invalid card_mode")
     if cfg["assistant_theme"] not in ("light", "dark", "system"):
         raise ValueError("assistant_theme must be light, dark or system")
     birthday = cfg["birthday_mmdd"]

@@ -13,10 +13,18 @@ from PySide6.QtWidgets import QApplication
 from pet import config
 from pet.window import PetWindow, set_click_through
 
+
+def fingerprint(path):
+    # A fresh checkout has no preferences. Detect creation as well as edits.
+    if path.name == "config.json" and not path.exists():
+        return None
+    return hashlib.sha256(path.read_bytes()).digest()
+
+
 ROOT = Path(__file__).resolve().parents[1]
-paths = [ROOT / "config.json", ROOT / "assets/layers/head.png", ROOT / "assets/layers/body.png"]
+paths = [ROOT / "config.json", ROOT / "assets/pet_v2/rig.svg"]
 paths += list((ROOT / "voices").glob("*.ogg"))
-hashes = {path: hashlib.sha256(path.read_bytes()).digest() for path in paths}
+hashes = {path: fingerprint(path) for path in paths}
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
 temp = tempfile.TemporaryDirectory()
@@ -47,12 +55,20 @@ event = assistant.trigger_today_event()
 assistant.open_shortcut(shortcut["id"])
 
 
+verified = False
+
+
 def finish():
+    global verified
+    called = (len(opened) == 1 and opened[0][0] == "file"
+              and file.samefile(opened[0][1]))
+    unchanged = file.read_text(encoding="utf-8") == "untouched"
+    verified = called and unchanged and all(fingerprint(p) == h for p, h in hashes.items())
     print("Tabs:", [assistant.panel.tabs.tabText(i) for i in range(assistant.panel.tabs.count())])
     print("Dialogue topic:", reply["topic"], "Chinese:", bool(reply["text"]), "original image:", bool(reply["image"]))
     print("Birthday event:", event["topic"], "audio silent:", assistant.audio.current_id is None)
-    print("Only fake opener called:", opened, "file unchanged:", file.read_text(encoding="utf-8") == "untouched")
-    print("Source files unchanged:", all(hashlib.sha256(p.read_bytes()).digest() == digest for p, digest in hashes.items()))
+    print("Only fake opener called:", called, "file unchanged:", unchanged)
+    print("Source files unchanged:", all(fingerprint(p) == digest for p, digest in hashes.items()))
     assistant.shutdown()
     window.tray.hide()
     window.hide()
@@ -66,3 +82,6 @@ finally:
     assistant.shutdown()
     config_patch.stop()
     temp.cleanup()
+
+if not verified:
+    raise SystemExit("Shortcut or file integrity check failed")

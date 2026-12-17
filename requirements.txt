@@ -3,4 +3,4 @@ pillow
 numpy
 imageio
 imageio-ffmpeg
-# Asset preparation tools additionally need: scipy
+# imageio and imageio-ffmpeg are only needed for exporting the preview video.

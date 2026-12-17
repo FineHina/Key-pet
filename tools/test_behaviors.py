@@ -54,8 +54,8 @@ class BehaviorsTests(unittest.TestCase):
         self.assertIsNone(self.state["idle_action"])
         self.assertIsNone(self.state["reaction"])
         self.assertFalse(self.state["pressed"])
-        self.assertGreaterEqual(self.pet.next_idle, 20)
-        self.assertLessEqual(self.pet.next_idle, 45)
+        self.assertGreaterEqual(self.pet.next_idle, 13)
+        self.assertLessEqual(self.pet.next_idle, 29)
         for category, variants in EXPRESSION_VARIANTS.items():
             self.pet.preview(category, now=1)
             self.assertIn(self.state["expression_variant"], range(variants))
@@ -116,7 +116,7 @@ class BehaviorsTests(unittest.TestCase):
             self.pet.restore_default(now=0)
             self.pet.on_click(region, now=1)
             self.assertEqual(self.state["expression"], "smile")
-            self.assertEqual(self.state["reaction"]["kind"], "tilt")
+            self.assertEqual(self.state["reaction"]["kind"], {"head":"pat","halo":"halo","body":"tilt"}[region])
             self.assertFalse(self.state["hop_big"])
             self.assertEqual(self.state["hop_t0"], 1 if region == "body" else None)
             self.pet.tick(1.55)
@@ -133,9 +133,9 @@ class BehaviorsTests(unittest.TestCase):
         state = {}
         pet = Behaviors(
             state, self.bubbles, self.clock, random.Random(7),
-            animation_clips={"action_1": {"duration": 10.75, "mode": "once", "idle": False}})
+            animation_clips={"delight": {"duration": 1.15, "mode": "once", "idle": False}})
         pet.on_double_click("body", now=2)
-        self.assertEqual(state["animation"]["clip"], "action_1")
+        self.assertEqual(state["animation"]["clip"], "delight")
         self.assertFalse(state["animation"]["play_once"])
         self.assertIsNone(state["hop_t0"])
         self.assertEqual(self.bubbles.calls[-1], ("happy", 2, 5.0))
@@ -146,13 +146,13 @@ class BehaviorsTests(unittest.TestCase):
         state = {}
         pet = Behaviors(
             state, self.bubbles, self.clock, random.Random(7),
-            animation_clips={"action_1": {"duration": 10.75, "mode": "once", "idle": False}})
+            animation_clips={"delight": {"duration": 1.15, "mode": "once", "idle": False}})
         for index in range(7):
             now = index * 0.2
             pet.on_press("body", now=now)
             pet.on_release(now=now + 0.01)
             pet.on_double_click("body", now=now + 0.02)
-            self.assertEqual(state["animation"]["clip"], "action_1")
+            self.assertEqual(state["animation"]["clip"], "delight")
             if index >= 3:
                 category = "dark_angry" if index >= 6 else "angry"
                 self.assertEqual(state["expression"], category)
@@ -200,8 +200,8 @@ class BehaviorsTests(unittest.TestCase):
                 state = {}
                 pet = Behaviors(
                     state, Bubbles(), self.clock, random.Random(7),
-                    animation_clips={"action_1": {"duration": 10.75, "mode": "once", "idle": False}})
-                pet.start_animation("action_1", now=1)
+                    animation_clips={"delight": {"duration": 1.15, "mode": "once", "idle": False}})
+                pet.start_animation("delight", now=1)
                 getattr(pet, handler)(now=1.01)
                 self.assertIsNone(state["animation"])
                 self.assertFalse(pet.animation_previewing)
@@ -305,7 +305,7 @@ class BehaviorsTests(unittest.TestCase):
             self.pet.next_idle = 20
             with patch.object(self.pet.rng, "choice", return_value=kind) as choose:
                 self.pet.tick(20)
-            choose.assert_called_once_with(("look", "sway"))
+            choose.assert_called_once_with(("look", "sway") if kind=="look" else ("sway",))
             action = self.state["idle_action"]
             self.assertEqual(action["kind"], kind)
             self.assertGreaterEqual(action["dur"], 2)
@@ -318,18 +318,15 @@ class BehaviorsTests(unittest.TestCase):
             self.assertIsNone(self.state["idle_action"])
             self.assertEqual(self.state["expression"], "default")
 
-    def test_blink_compatibility_state_is_always_false(self):
-        state = {"blink": True}
-        pet = Behaviors(state, self.bubbles, self.clock, random.Random(7))
-        self.assertFalse(state["blink"])
-        self.assertFalse(hasattr(pet, "next_blink"))
-        self.assertFalse(hasattr(pet, "blink_until"))
-        for now in (2, 2.05, 10, 100):
-            pet.tick(now)
-            self.assertFalse(state["blink"], now)
-        state["blink"] = True
-        pet.on_press(now=100.05)
-        self.assertFalse(state["blink"])
+    def test_blink_is_finite_and_recovers_after_suspend(self):
+        when = self.pet.next_blink
+        self.pet.tick(when+.04)
+        self.assertTrue(self.state["blink"])
+        self.pet.tick(when+.2)
+        self.assertFalse(self.state["blink"])
+        self.assertGreater(self.pet.next_blink,when+2)
+        self.pet.tick(when+600)
+        self.assertFalse(self.state["blink"])
 
     def test_canceling_sway_preserves_interaction_mood(self):
         self.pet.on_click("head", now=1)
@@ -370,7 +367,7 @@ class BehaviorsTests(unittest.TestCase):
         self.assertIsNone(self.state["idle_action"])
         self.pet.on_release(now=100)
         self.assertFalse(self.state["pressed"])
-        self.assertGreaterEqual(self.pet.next_idle, 120)
+        self.assertGreaterEqual(self.pet.next_idle, 113)
         self.pet.on_click(now=101)
         self.pet.on_drag_start(now=101.1)
         self.assertTrue(self.state["dragging"])
@@ -407,7 +404,7 @@ class BehaviorsTests(unittest.TestCase):
         self.assertEqual(state["expression"], "default")
         self.assertEqual(state["animation"], {"clip": "wave", "t0": 2, "mode": "once",
                                               "play_once": True})
-        self.assertEqual(self.bubbles.calls[-1], ("idle", 2, 5.0))
+        self.assertIsNone(self.bubbles.active)
         pet.tick(3.24)
         self.assertIsNotNone(state["animation"])
         pet.tick(3.25)

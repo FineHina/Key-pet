@@ -2,8 +2,8 @@
 
 Register ``on_<event>`` with EventBus; input handlers accept ``region`` and/or
 ``now`` keywords. Regions are head/body/halo; background input is ignored.
-Use one monotonic clock for input, tick and rendering. Expression variants are
-zero-based mood metadata, not generated face frames. ``preview`` lasts five
+Use one monotonic clock for input, tick and rendering. Each expression drives the face rig and chooses
+a variant for the optional illustrated card. ``preview`` lasts five
 seconds or until restore_default/interaction; hover never replaces it or an
 active reaction. Scene reads timed action dicts
 ``{kind, t0, dur}`` and supplies their smooth animation envelopes.
@@ -23,6 +23,8 @@ REGIONS = {"head", "body", "halo"}
 MOOD_DURATION = 4.0
 ANGER_COOLDOWN = 1.5
 PRESS_WINDOW = 2.5
+OBSERVE_DELAY = 0.45
+OBSERVE_RELEASE = 0.22
 
 
 class EventBus:
@@ -53,11 +55,16 @@ class Behaviors:
         self.animation_previewing = False
         self._presses = deque()
         now = self.clock()
-        self.next_idle = now + self.rng.uniform(20.0, 45.0)
+        self.next_idle = now + self.rng.uniform(13., 29.)
+        self.next_blink = now + self.rng.uniform(1.8, 4.6)
+        self.last_idle = None
+        self._last_activity = now
+        self._next_doze = now+90.
+        self._second_blink = None
         for key, value in {
             "expression": "default", "expression_variant": 0,
             "expression_until": None, "idle_action": None, "reaction": None,
-            "animation": None,
+            "animation": None, "observation": None, "focus_quiet": False,
             "blink": False, "pressed": False, "dragging": False,
             "hop_t0": None, "hop_big": False, "land_t0": None,
         }.items():
@@ -120,6 +127,7 @@ class Behaviors:
     def _cancel_idle(self):
         self.state["idle_action"] = None
         self.state["blink"] = False
+        self.state["closure"] = 0.
 
     def _cancel_motion(self):
         self.state.update(hop_t0=None, hop_big=False, land_t0=None)
@@ -141,27 +149,62 @@ class Behaviors:
             "play_once": bool(preview or metadata["idle"]),
         }
         self.animation_previewing = bool(preview)
-        self.next_idle = now + self.rng.uniform(20.0, 45.0)
+        self.next_idle = now + self.rng.uniform(13., 29.)
         return self.state["animation"]
 
     def preview_animation(self, name, now=None):
         now = self._now(now)
         animation = self.start_animation(name, now=now, preview=True)
-        self.bubbles.show("idle", now, 5.0)
+        # A direct menu request should show the selected drawing even if a
+        # transient click expression is still active. The studio has its own selector.
+        if self.state["expression"] != "default":
+            self._expression("default", None)
+        self.bubbles.clear()
         return animation
 
     def _activity(self, now):
+        self.state.pop("face_override",None)
+        self._last_activity = now
+        self._next_doze = now+90.
+        self._second_blink = None
         self._expire(now)
+        self.state["observation"] = None
+        self.state["petting"] = False
+        self.state["thinking"] = None
         self._cancel_idle()
         self.stop_animation()
         if self.previewing:
             self.previewing = False
             self._expression("default", None)
-        self.next_idle = now + self.rng.uniform(20.0, 45.0)
+        self.next_idle = now + self.rng.uniform(13., 29.)
 
     def _prune_presses(self, now):
         while self._presses and now - self._presses[0] > PRESS_WINDOW:
             self._presses.popleft()
+
+    def begin_observation(self, ticket, now):
+        self._expire(now)
+        if (self.state["pressed"] or self.state["dragging"] or self.previewing
+                or self.animation_previewing or self.state["reaction"]):
+            return False
+        self._activity(now)
+        self.state["observation"] = {"ticket": ticket, "start": now, "end": None}
+        return True
+
+    def finish_observation(self, ticket, now):
+        observation = self.state["observation"]
+        if not observation or observation["ticket"] is not ticket or observation["end"] is not None:
+            return False
+        observation["end"] = now
+        return True
+
+    def set_focus_quiet(self, enabled, now):
+        if self.state["focus_quiet"] != enabled:
+            self.state["focus_quiet"] = enabled
+            self._cancel_idle()
+            if not self.animation_previewing:
+                self.stop_animation()
+            self.next_idle = now + self.rng.uniform(13., 29.)
 
     def _respond(self, category, now, dur, speak=True):
         # A click recognized after its physical press must not undo anger.
@@ -175,19 +218,22 @@ class Behaviors:
             self.bubbles.show(category, now, 5.0)
 
     def play_interaction_pose(self, kind, category, duration, now=None):
-        """Apply a one-shot procedural pose without interrupting drag or authored clips."""
+        """Apply a one-shot procedural pose without interrupting drag or an explicit preview."""
         now = self._now(now)
         self._expire(now)
-        if (self.state["pressed"] or self.state["dragging"] or self.state["animation"]
-                or self.previewing):
+        if self.state["pressed"] or self.state["dragging"] or self.previewing or self.animation_previewing:
             return False
+        self.stop_animation()
+        observation = self.state["observation"]
+        if observation and observation["end"] is None:
+            self.state["observation"] = None
         self._cancel_idle()
         self._cancel_motion()
         self._expression(category, now + duration)
         self.state["reaction"] = {"kind": kind, "t0": now, "dur": duration}
         if kind == "hop":
             self.state["hop_t0"] = now
-        self.next_idle = now + self.rng.uniform(20.0, 45.0)
+        self.next_idle = now + self.rng.uniform(13., 29.)
         return True
 
     def on_press(self, region="body", now=None):
@@ -196,10 +242,13 @@ class Behaviors:
         now = self._now(now)
         self._activity(now)
         self.state["pressed"] = True
+        self.state["reaction"] = None
         self._cancel_motion()
         self._prune_presses(now)
         self._presses.append(now)
         count = len(self._presses)
+        if count == 3 and self.state.get("natural_idle") and self.state["expression"] not in ("angry","dark_angry"):
+            self.state["reaction"]={"kind":"dodge","t0":now,"dur":.8}
         if count >= 4:
             category = "dark_angry" if count >= 7 else "angry"
             self._respond(category, now, 0.7)
@@ -207,7 +256,8 @@ class Behaviors:
     def on_release(self, now=None, region=None):
         now = self._now(now)
         self.state["pressed"] = False
-        self.next_idle = now + self.rng.uniform(20.0, 45.0)
+        self.state["petting"] = False
+        self.next_idle = now + self.rng.uniform(13., 29.)
 
     def on_cancel(self, now=None, region=None):
         now = self._now(now)
@@ -224,6 +274,10 @@ class Behaviors:
         if region == "body":
             self.state.update(hop_t0=now, hop_big=False)
         self._respond("smile", now, 0.55)
+        if self.state.get("natural_idle") and len(self._presses)==3 and self.state["expression"]=="smile":
+            self.state["reaction"]={"kind":"dodge","t0":now,"dur":.85}
+        elif self.state["expression"]=="smile":
+            self.state["reaction"]["kind"] = {"head":"pat", "halo":"halo"}.get(region, "tilt")
 
     def on_double_click(self, region="body", now=None):
         if region not in REGIONS:
@@ -231,11 +285,12 @@ class Behaviors:
         now = self._now(now)
         self._activity(now)
         self._cancel_motion()
-        if region == "body" and "action_1" in self.animation_clips:
-            self.start_animation("action_1", now=now)
+        if region == "body" and "delight" in self.animation_clips:
+            self.start_animation("delight", now=now)
             category = self.state["expression"]
             if category not in ("angry", "dark_angry"):
                 category = "happy"
+                self._expression(category, now+1.15)
             self.bubbles.show(category, now, 5.0)
             return
         self.state.update(hop_t0=now, hop_big=True)
@@ -247,7 +302,9 @@ class Behaviors:
         now = self._now(now)
         self._expire(now)
         if (self.previewing or self.state["pressed"] or self.state["dragging"]
-                or self.state["reaction"]
+                or self.state["reaction"] or self.state["observation"] or self.animation_previewing
+                or self.state.get("thinking") is not None
+                or (self.state["animation"] or {}).get("clip") == "wave"
                 or self.state["expression"] in ("angry", "dark_angry")):
             return
         self._activity(now)
@@ -260,19 +317,22 @@ class Behaviors:
         self._activity(now)
         self._cancel_motion()
         self._respond("blush", now, 1.2)
+        self.state["petting"] = self.state["pressed"]
 
     def on_drag_start(self, now=None, region=None):
         now = self._now(now)
         self._activity(now)
         self._cancel_motion()
         self.state["dragging"] = True
+        self.state["drag_start"] = now
+        self.state["released_at"] = None
         self._respond("embarrassed", now, 1.0)
 
     def on_drag_end(self, now=None, region=None):
         now = self._now(now)
         self._activity(now)
         self._cancel_motion()
-        self.state.update(dragging=False, pressed=False, land_t0=now)
+        self.state.update(dragging=False, pressed=False, land_t0=now, released_at=now)
         self.state["reaction"] = {"kind": "land", "t0": now, "dur": 0.25}
 
     def preview(self, expression, now=None):
@@ -297,8 +357,12 @@ class Behaviors:
         self.bubbles.clear()
 
     def _expire(self, now):
+        observation = self.state["observation"]
+        if observation and observation["end"] is not None and now >= observation["end"] + OBSERVE_RELEASE:
+            self.state["observation"] = None
         until = self.state["expression_until"]
         if until is not None and now >= until:
+            self.state.pop("face_override",None)
             was_preview = self.previewing
             self.previewing = False
             if (not was_preview and self.state["expression"] == "dark_angry"
@@ -316,7 +380,7 @@ class Behaviors:
         action = self.state["idle_action"]
         if action and now >= action["t0"] + action["dur"]:
             self._cancel_idle()
-            self.next_idle = now + self.rng.uniform(20.0, 45.0)
+            self.next_idle = now + self.rng.uniform(13., 29.)
         animation = self.state["animation"]
         if animation:
             metadata = self.animation_clips.get(animation.get("clip"))
@@ -325,7 +389,7 @@ class Behaviors:
             elif ((metadata["mode"] == "once" or animation.get("play_once"))
                   and now >= animation["t0"] + metadata["duration"]):
                 self.stop_animation()
-                self.next_idle = now + self.rng.uniform(20.0, 45.0)
+                self.next_idle = now + self.rng.uniform(13., 29.)
 
     def tick(self, now=None):
         now = self._now(now)
@@ -333,19 +397,53 @@ class Behaviors:
         self._prune_presses(now)
         blocked = (self.state["pressed"] or self.state["dragging"]
                    or self.state["reaction"] or self.previewing
-                   or self.animation_previewing or self.state["animation"])
+                   or self.animation_previewing or self.state["animation"]
+                   or self.state["observation"] or self.state["focus_quiet"] or self.state.get("quiet")
+                   or self.state.get("thinking") is not None)
+        natural = self.state.get("natural_idle",False)
+        if natural and (self.state.get("voice_level",0.)>.07 or self.state["focus_quiet"]
+                        or self.state.get("quiet") or self.state["pressed"] or self.state["dragging"]):
+            self._last_activity = now
+            self._next_doze = now+90.
+            blocked = True
         if blocked:
             self._cancel_idle()
         elif (now >= self.next_idle and self.state["idle_action"] is None
               and self.state["animation"] is None):
-            choice = self.rng.choice(("look", "sway") + self.idle_animations)
+            options = ("look", "sway") + self.idle_animations
+            if natural:
+                # Reserve legacy-only clips for explicit previews. Avoid falling
+                # asleep within seconds of an interaction.
+                options = ("look","sway","nod","tilt","shift") + tuple(
+                    c for c in ("peek","comb","think","yawn","stretch","read","music","listen","tie","tidy","hug_knees") if c in self.animation_clips)
+                if now-self._last_activity >= 180. and "sleep" in self.idle_animations:
+                    options += ("sleep",)
+            if self.state.get("wander") and "walk" in self.animation_clips:
+                options += ("walk",)
+            if natural and now >= self._next_doze and "doze" in self.idle_animations:
+                choice = "doze"
+                self._next_doze = now+self.rng.uniform(95.,155.)
+            else:
+                choice = self.rng.choice(tuple(a for a in options if a != self.last_idle))
+            self.last_idle = choice
             if choice in self.animation_clips:
+                # Internally scheduled gestures do not reset the inactivity clock.
+                last, deadline = self._last_activity,self._next_doze
                 self.start_animation(choice, now=now)
+                self._last_activity,self._next_doze = last,deadline
             else:
                 kind = choice
                 dur = self.rng.uniform(2.0, 4.0)
                 self.state["idle_action"] = {"kind": kind, "t0": now, "dur": dur}
-        # Authored video may blink; behavior never generates eye-closure frames.
-        self.state["blink"] = False
+        # A missed blink after suspend should not leave the eyes shut.
+        if now >= self.next_blink + .16:
+            if natural and now-self.next_blink < .26 and self.rng.random()<.21:
+                self._second_blink = self.next_blink+self.rng.uniform(.255,.335)
+            self.next_blink = now + self.rng.uniform(2.3, 5.7)
+        if self._second_blink is not None and (not natural or now>=self._second_blink+.16):
+            self._second_blink = None
+        phase = (now-(self._second_blink if self._second_blink is not None else self.next_blink))/.16
+        self.state["blink"] = 0 <= phase < 1
+        self.state["closure"] = min(1., max(0.,min(phase*3.2, (1-phase)*2.6)))
         self.bubbles.tick(now)
         self.bubbles.attach(self.state)

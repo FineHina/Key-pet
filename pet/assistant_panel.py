@@ -1064,6 +1064,8 @@ class AssistantPanel(QDialog):
 
     def closeEvent(self, event):
         # Do not stop background focus/reminders or delete this reusable panel.
+        if hasattr(self, "dialogue_page"):
+            self.dialogue_page.stop_ai()
         try:
             self.controller.stop_audio()
         except Exception:

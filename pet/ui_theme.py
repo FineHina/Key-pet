@@ -152,9 +152,10 @@ QPushButton[role="memoryTile"] {{ font-family: 'Segoe UI Symbol'; font-size: 28p
 QPushButton[role="memoryTile"][lit="true"] {{ background: {t['accent']}; color: {t['on_accent']}; }}
 QPushButton:checked:disabled {{ color: {t['accent']}; border-color: {t['line']}; }}
 QPushButton:focus, QLineEdit:focus, QSpinBox:focus, QDateTimeEdit:focus, QTimeEdit:focus,
-QComboBox:focus, QTableWidget:focus, QListWidget:focus, QCheckBox:focus {{ border: 1px solid {t['accent']}; }}
+QComboBox:focus, QTableWidget:focus, QListWidget:focus, QCheckBox:focus,
+QPlainTextEdit:focus {{ border: 1px solid {t['accent']}; }}
 QPushButton:checked:focus, QPushButton[role="primary"]:focus {{ border: 1px solid {t['on_accent']}; }}
-QLineEdit, QSpinBox, QDateTimeEdit, QTimeEdit, QComboBox, QTextEdit, QTableWidget, QListWidget {{
+QLineEdit, QSpinBox, QDateTimeEdit, QTimeEdit, QComboBox, QTextEdit, QPlainTextEdit, QTableWidget, QListWidget {{
     background: {t['card']}; border: 1px solid {t['line']}; border-radius: 8px; padding: 5px 7px;
     selection-background-color: {t['accent']}; selection-color: {t['on_accent']};
 }}
@@ -198,6 +199,10 @@ QListWidget[role="launcherGrid"]::item:hover {{ background: {t['hover']}; }}
 QListWidget[role="launcherGrid"]::item:selected {{ background: {t['panel']}; border-color: {t['accent']}; }}
 QHeaderView::section {{ background: {t['panel']}; padding: 6px; border: 0; }}
 QTabWidget::pane, QScrollArea {{ border: 0; background: transparent; }}
+QTabWidget#aiSettingsTabs QTabBar::tab {{
+    background: {t['panel']}; border-radius: 7px; padding: 6px 14px; margin-right: 4px;
+}}
+QTabWidget#aiSettingsTabs QTabBar::tab:selected {{ background: {t['accent']}; color: {t['on_accent']}; }}
 QSlider::groove:horizontal {{ height: 6px; background: {t['line']}; border-radius: 3px; }}
 QSlider::sub-page:horizontal {{ background: {t['accent']}; border-radius: 3px; }}
 QSlider::handle:horizontal {{ width: 16px; margin: -5px 0; background: {t['accent']}; border-radius: 8px; }}

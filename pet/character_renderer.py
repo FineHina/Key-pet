@@ -2,8 +2,8 @@
 from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF
-from PySide6.QtGui import QImage, QPainter, QTransform
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QImage, QPainter, QPainterPath, QTransform
 
 
 PET_W, PET_H = 446, 602
@@ -26,10 +26,11 @@ class CharacterLayer:
     alpha: np.ndarray
     transform: QTransform
     region: str = "body"
-    head_mask: np.ndarray | None = None
-    head_cut_y: int | None = None
-    highlight: QImage | None = None
-    highlight_opacity: float = 0.0
+    opacity: float = 1.0
+    rect: QRectF | None = None
+    name: str = ""
+    clip: QPainterPath | None = None  # in the same local coordinates as rect
+    head_zone: QPainterPath | None = None  # painted head on a combined upper cel
 
 
 @dataclass(frozen=True)
@@ -42,41 +43,71 @@ class CharacterFrame:
     # Layers are ordered from back to front.
     layers: tuple[CharacterLayer, ...]
     target: QRectF
+    detail_scale: float = 1.
 
     def paint(self, painter: QPainter):
+        # Resolve the entire pose together. Independent bilinear sampling loses
+        # thin lashes, hair and seams when a 2x atlas is reduced to tray size.
+        dpr = painter.device().devicePixelRatioF()
+        scale = self.target.width()/PET_W
+        if scale*dpr >= .94*self.detail_scale or not self.layers or self.layers[0].rect is None:
+            self._paint_layers(painter)
+            return
+        band = self.target.adjusted(-16*scale,-80*scale,16*scale,32*scale).toAlignedRect()
+        width, height = round(band.width()*dpr),round(band.height()*dpr)
+        factor = 3 if scale*dpr < .5 else 2
+        buffer = QImage(width*factor,height*factor,QImage.Format_ARGB32_Premultiplied)
+        buffer.fill(Qt.transparent)
+        with QPainter(buffer) as sub:
+            sub.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+            sub.scale(buffer.width()/band.width(),buffer.height()/band.height())
+            sub.translate(-band.x(),-band.y())
+            self._paint_layers(sub)
+        painter.drawImage(QRectF(band),buffer.scaled(width,height,Qt.IgnoreAspectRatio,
+                                                     Qt.SmoothTransformation))
+
+    def _paint_layers(self, painter):
         for layer in self.layers:
             painter.save()
             painter.setWorldTransform(layer.transform, True)
-            painter.drawImage(self.target, layer.image)
-            if layer.highlight is not None and layer.highlight_opacity:
-                painter.setOpacity(painter.opacity() * layer.highlight_opacity)
-                painter.drawImage(self.target, layer.highlight)
+            if layer.clip is not None:
+                painter.setClipPath(layer.clip, Qt.IntersectClip)
+            if layer.opacity < 1:
+                painter.setOpacity(painter.opacity() * layer.opacity)
+            painter.drawImage(layer.rect or self.target, layer.image)
             painter.restore()
 
     def hit_region(self, position: QPointF) -> str | None:
         for layer in reversed(self.layers):
+            if not layer.region:
+                continue
             inverse, ok = layer.transform.inverted()
             if not ok:
                 continue
             point = inverse.map(QPointF(position))
+            if layer.clip is not None and not layer.clip.contains(point):
+                continue
             height, width = layer.alpha.shape
-            x = (point.x() - self.target.x()) * width / self.target.width()
-            y = (point.y() - self.target.y()) * height / self.target.height()
+            rect = layer.rect or self.target
+            x = (point.x() - rect.x()) * width / rect.width()
+            y = (point.y() - rect.y()) * height / rect.height()
             if not (0 <= x < width and 0 <= y < height):
                 continue
             row, column = int(y), int(x)
-            if layer.alpha[row, column] <= ALPHA_THRESHOLD:
+            if layer.alpha[row, column] * layer.opacity <= ALPHA_THRESHOLD:
                 continue
-            if layer.head_mask is not None:
-                return "head" if layer.head_mask[row, column] > ALPHA_THRESHOLD else "body"
-            if layer.head_cut_y is not None:
-                return "head" if y < layer.head_cut_y else "body"
+            if layer.head_zone is not None and layer.head_zone.contains(point):
+                return "head"
             return layer.region
         return None
 
     def bounds(self) -> QRectF:
         bounds = QRectF()
         for layer in self.layers:
+            if layer.rect is not None:
+                if layer.opacity > .1 and layer.name != "shadow":
+                    bounds = bounds.united(layer.transform.mapRect(layer.rect))
+                continue
             opaque = layer.alpha > ALPHA_THRESHOLD
             xs = np.flatnonzero(opaque.any(axis=0))
             if not len(xs):

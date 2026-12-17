@@ -1,190 +1,156 @@
-"""Runtime animation manifest, sampling, cache, scene paint, and hit tests."""
-import json
+"""Integration tests for the v2 rig, its event arbitration and resource ownership."""
 import os
-from pathlib import Path
 import sys
-import tempfile
 import unittest
+from pathlib import Path
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import numpy as np
-from PySide6.QtCore import QPointF
-from PySide6.QtGui import QColor, QImage
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QPointF
 
-from pet.animations import AnimationLibrary
-from pet.scene import BUBBLE_BAND, PetScene
+from pet.scene import PetScene
+from pet.behaviors import Behaviors
+from pet.bubbles import BubbleManager
 
 APP = QApplication.instance() or QApplication([])
 
 
-class Recorder:
-    def __init__(self):
-        self.images = []
-        self.paths = []
-        self.texts = []
-
-    def save(self):
-        pass
-
-    def restore(self):
-        pass
-
-    def setWorldTransform(self, *args):
-        pass
-
-    def drawImage(self, target, image):
-        self.images.append(image)
-
-    def setOpacity(self, *args):
-        pass
-
-    def setFont(self, *args):
-        pass
-
-    def setPen(self, *args):
-        pass
-
-    def setBrush(self, *args):
-        pass
-
-    def drawPath(self, path):
-        self.paths.append(path)
-
-    def drawText(self, *args):
-        self.texts.append(args)
-
-
 class AnimationTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
-        self._frame("frame0.png", QColor(240, 20, 20, 255), (20, 30, 45, 55))
-        self._frame("frame1.png", QColor(20, 240, 20, 255), (80, 320, 105, 345))
-        self._mask("head.png", (20, 30, 35, 45))
-        self.manifest = {
-            "version": 1,
-            "canvas": [446, 602],
-            "clips": {
-                "wave": {
-                    "label": "挥手", "mode": "once", "idle": False,
-                    "anchor": [223, 602],
-                    "frames": [
-                        {"file": "frame0.png", "duration": 0.1, "head_mask": "head.png"},
-                        {"file": "frame1.png", "duration": 0.2},
-                    ],
-                },
-                "breathe": {
-                    "label": "呼吸", "mode": "loop", "idle": True,
-                    "anchor": [223, 602],
-                    "frames": [
-                        {"file": "frame0.png", "duration": 0.1},
-                        {"file": "frame1.png", "duration": 0.2},
-                    ],
-                },
-            },
-        }
-        self.path = self.root / "manifest.json"
-        self._write_manifest()
+        self.scene=PetScene()
+        self.state={}
+        self.behavior=Behaviors(self.state,BubbleManager(),clock=lambda:0,
+                                animation_clips=self.scene.animations.metadata)
 
-    def tearDown(self):
-        self.temp.cleanup()
+    def sample(self,name,u):
+        return self.scene.sample(self.scene.animations[name].duration*u,
+                                 {"animation":{"clip":name,"t0":0}},1)
 
-    def _write_manifest(self):
-        self.path.write_text(json.dumps(self.manifest, ensure_ascii=False), encoding="utf-8")
+    def test_all_previews_have_visible_bounded_art_and_stop(self):
+        for key,clip in self.scene.animations.clips.items():
+            with self.subTest(key=key):
+                self.behavior.preview_animation(key,0)
+                for i in range(21):
+                    frame=self.sample(key,i/20)
+                    self.assertIn("head",{l.name for l in frame.layers})
+                    self.assertGreater(frame.bounds().height(),390)
+                    for layer in frame.layers:
+                        self.assertTrue(layer.transform.isInvertible(),(key,layer.name))
+                        self.assertGreater(layer.opacity,0)
+                        self.assertLessEqual(layer.opacity,1)
+                self.behavior.tick(clip.duration+.01)
+                self.assertIsNone(self.state["animation"])
 
-    def _frame(self, name, color, rect):
-        image = QImage(446, 602, QImage.Format.Format_RGBA8888)
-        image.fill(0)
-        x0, y0, x1, y1 = rect
-        for y in range(y0, y1):
-            for x in range(x0, x1):
-                image.setPixelColor(x, y, color)
-        self.assertTrue(image.save(str(self.root / name), "PNG"))
+    def test_greeting_feet_planted_hand_moves_and_is_clickable(self):
+        for scale in (.25,.42,1.6):
+            idle=self.scene.sample(.8,{},scale)
+            waving=self.scene.sample(.8,{"animation":{"clip":"wave","t0":0}},scale)
+            self.assertEqual([l.transform for l in idle.layers if l.name=="boot"],
+                             [l.transform for l in waving.layers if l.name=="boot"])
+            palm=next(l for l in waving.layers if l.name=="palm")
+            pos=palm.transform.map(QPointF(171,442))
+            self.assertEqual(waving.hit_region(pos),"body")
+            self.assertLess(pos.y(),120+320*scale)
 
-    def _mask(self, name, rect):
-        image = QImage(446, 602, QImage.Format.Format_Grayscale8)
-        image.fill(0)
-        x0, y0, x1, y1 = rect
-        for y in range(y0, y1):
-            for x in range(x0, x1):
-                image.setPixelColor(x, y, QColor(255, 255, 255))
-        self.assertTrue(image.save(str(self.root / name), "PNG"))
+    def test_chin_clears_the_tie_and_stays_connected_to_neck(self):
+        # Measure in collar coordinates so scale, sway and body lean cancel.
+        for key in ("wave", "work", "yawn", "proud", "bow", "nod", "sleep", "inspect"):
+            for step in range(21):
+                with self.subTest(key=key, step=step):
+                    layers = {layer.name: layer for layer in self.sample(key,step/20).layers}
+                    jaw = layers["head"].transform.map(QPointF(223,301))
+                    point = layers["neck"].transform.inverted()[0].map(jaw)
+                    gap = 306 - point.y()  # top of the tie
+                    self.assertLess(abs(point.x()-223), 10)
+                    self.assertGreater(gap, 5)
+                    self.assertLess(gap, 26)
+                    if key == "wave":
+                        self.assertGreater(gap, 12)
 
-    def test_manifest_metadata_and_frame_boundaries(self):
-        library = AnimationLibrary(self.path)
-        self.assertEqual(tuple(library), ("wave", "breathe"))
-        self.assertEqual(tuple(library.clips), ("wave", "breathe"))
-        self.assertEqual(library.idle_names, ("breathe",))
-        clip = library["wave"]
-        first = clip.sample(0)
-        self.assertEqual(first[3:], (0, False))
-        self.assertEqual(clip.sample(0.099)[3:], (0, False))
-        self.assertEqual(clip.sample(0.1)[3:], (1, False))
-        self.assertEqual(clip.sample(0.299)[3:], (1, False))
-        self.assertEqual(clip.sample(0.3)[3:], (1, True))
-        self.assertEqual(library["breathe"].sample(0.3)[3:], (0, False))
-        self.assertAlmostEqual(clip.duration, 0.3)
-        self.assertEqual(first[1].shape, (602, 446))
-        self.assertEqual(first[2].shape, (602, 446))
+    def test_yawn_hands_follow_the_tilted_cheeks(self):
+        for phase in (.26,.42,.59,.73):
+            frame = self.sample("yawn",phase)
+            head = next(l for l in frame.layers if l.name=="head")
+            fists = [l for l in frame.layers if l.name=="rub"]
+            self.assertEqual(len(fists),2)
+            for fist, x in zip(fists,(180,266)):
+                center = head.transform.inverted()[0].map(fist.transform.map(QPointF(170,444)))
+                self.assertAlmostEqual(center.x(),x)
+                self.assertLessEqual(abs(center.y()-263),3.01)
+                self.assertEqual(frame.hit_region(fist.transform.map(QPointF(170,444))),"body")
 
-    def test_loading_is_lazy_and_lru_is_bounded(self):
-        library = AnimationLibrary(self.path, cache_limit=3_000_000)
-        self.assertEqual(library.cache_bytes, 0)
-        image0 = library["wave"].sample(0)[0]
-        self.assertGreater(library.cache_bytes, 0)
-        self.assertLessEqual(library.cache_bytes, library.cache_limit)
-        library["wave"].sample(0.15)
-        self.assertLessEqual(library.cache_bytes, library.cache_limit)
-        image0_again = library["wave"].sample(0)[0]
-        self.assertFalse(image0_again.isNull())
-        self.assertLessEqual(library.cache_bytes, library.cache_limit)
-        self.assertEqual(image0.size(), image0_again.size())
+    def test_seated_feet_clear_the_floor(self):
+        for pose in ("work","sleep"):
+            frame = self.sample(pose,.5)
+            seat = next(l for l in frame.layers if l.name=="seat")
+            legs = [l for l in frame.layers if l.name=="sittingLeg"]
+            self.assertEqual(len(legs),2)
+            self.assertNotIn("boot", [l.name for l in frame.layers])
+            for leg in legs:
+                self.assertLess(leg.transform.mapRect(leg.rect).bottom(),
+                                seat.transform.mapRect(seat.rect).bottom())
 
-    def test_invalid_durations_and_decoded_dimensions_fail(self):
-        self.manifest["clips"]["wave"]["frames"][0]["duration"] = 0
-        self._write_manifest()
-        with self.assertRaisesRegex(ValueError, "duration"):
-            AnimationLibrary(self.path)
-        self.manifest["clips"]["wave"]["frames"][0]["duration"] = 0.1
-        bad = QImage(2, 2, QImage.Format.Format_RGBA8888)
-        bad.fill(QColor("red"))
-        self.assertTrue(bad.save(str(self.root / "frame0.png"), "PNG"))
-        self._write_manifest()
-        with self.assertRaisesRegex(ValueError, "446x602"):
-            AnimationLibrary(self.path)["wave"].sample(0)
+    def test_automatic_sleep_yields_to_gift_then_drag(self):
+        self.behavior.start_animation("sleep",0)
+        self.assertTrue(self.behavior.play_interaction_pose("receive","happy",2,now=1))
+        self.assertIsNone(self.state["animation"])
+        self.assertIn("gift",{l.name for l in self.scene.sample(2,self.state,1).layers})
+        self.behavior.on_drag_start(now=2)
+        self.assertNotIn("gift",{l.name for l in self.scene.sample(2,self.state,1).layers})
+        self.assertFalse(self.behavior.play_interaction_pose("receive","happy",2,now=2))
 
-    def test_explicit_missing_manifest_fails(self):
-        with self.assertRaises(FileNotFoundError):
-            AnimationLibrary(self.root / "missing.json")
+    def test_keyed_clips_start_and_end_in_neutral_pose(self):
+        from pet.motion.timeline import BEATS
+        for name,beat in BEATS.items():
+            with self.subTest(name=name):
+                self.assertEqual(beat.sample(0),beat.sample(1))
+                for key in beat.keys:
+                    self.assertEqual(beat.sample(key[0]),key[1:])
 
-    def test_scene_frame_hit_regions_and_single_image_then_bubble(self):
-        scene = PetScene(animation_manifest=self.path)
-        state = {"animation": {"clip": "wave", "t0": 10}, "sway": 0,
-                 "dragging": False,
-                 "bubble": {"text": "你好", "t0": 10, "dur": 2.4}}
-        sample = scene.current_animation_frame(10, state)
-        self.assertEqual(sample[3:], (0, False))
-        self.assertEqual(scene.hit_region(QPointF(25, BUBBLE_BAND + 35), 10, state, 1), "head")
-        self.assertEqual(scene.hit_region(QPointF(40, BUBBLE_BAND + 50), 10, state, 1), "body")
-        self.assertIsNone(scene.hit_region(QPointF(200, BUBBLE_BAND + 200), 10, state, 1))
-        # The second frame has no head mask; CUT_Y is the fallback classifier.
-        self.assertEqual(scene.hit_region(QPointF(85, BUBBLE_BAND + 325), 10.15, state, 1), "body")
-        recorder = Recorder()
-        scene.paint(recorder, 10.05, state, 1)
-        self.assertEqual(len(recorder.images), 1)
-        # Text is now rendered only in the original-art card, never twice over the pet.
-        self.assertEqual(len(recorder.texts), 0)
-        self.assertEqual(len(recorder.paths), 0)
-        # During an actual drag, authored frames may use only whole-pet sway.
-        state["dragging"] = True
-        state["sway"] = 7
-        recorder = Recorder()
-        scene.paint(recorder, 10.05, state, 1)
-        self.assertEqual(len(recorder.images), 1)
+    def test_animation_preview_is_silent_and_no_card(self):
+        for name in self.scene.animations:
+            self.behavior.preview_animation(name,0)
+            self.assertIsNone(self.behavior.bubbles.active)
+
+    def test_focus_returns_after_drag(self):
+        self.behavior.set_focus_quiet(True,0)
+        self.behavior.on_press("head",1)
+        self.behavior.on_drag_start(1.1)
+        self.assertNotIn("tablet",{l.name for l in self.scene.sample(1.2,self.state,1).layers})
+        self.behavior.on_drag_end(2)
+        self.behavior.tick(3)
+        self.assertIn("tablet",{l.name for l in self.scene.sample(3,self.state,1).layers})
+
+    def test_press_during_preview_repeatedly(self):
+        for i in range(100):
+            self.behavior.preview_animation("wave",i)
+            self.behavior.on_press("head",i+.1)
+            self.behavior.on_drag_start(i+.2)
+            self.behavior.on_drag_end(i+.3)
+            self.behavior.tick(i+.75)
+            for key in ("animation","dragging","pressed","reaction","petting"):
+                self.assertFalse(self.state[key])
+
+    def test_long_press_until_release(self):
+        self.behavior.on_press("head",0)
+        self.behavior.on_long_press("head",.7)
+        self.behavior.tick(2)
+        self.assertIn("closed",{l.name for l in self.scene.sample(2,self.state,1).layers})
+        self.behavior.on_release(2.1)
+        self.behavior.tick(8)
+        self.assertIn("iris",{l.name for l in self.scene.sample(8,self.state,1).layers})
+
+    def test_gaze_and_voice_are_independent(self):
+        a=self.scene.sample(1,{},1)
+        b=self.scene.sample(1,{"gaze":(1,0),"head_track":0,"voice_level":.7},1)
+        def part(frame,key):
+            return next(l.transform for l in frame.layers if l.name==key)
+        self.assertEqual(part(a,"head"),part(b,"head"))
+        self.assertNotEqual(part(a,"iris"),part(b,"iris"))
+        self.assertIn("open",{l.name for l in b.layers})
+        self.assertNotIn("open",{l.name for l in a.layers})
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+if __name__=="__main__":
+    unittest.main()

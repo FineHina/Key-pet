@@ -62,6 +62,40 @@ class ControllerTests(unittest.TestCase):
         self.controller.tick()
         self.assertEqual(len(self.controller.pending_notifications()), 1)
 
+    def test_focus_quiets_idle_until_pause_cancel_or_completion(self):
+        self.pet.show()
+        self.controller.settings.update(dnd=False, fullscreen_dnd=False)
+        self.controller.start_focus(1)
+        self.assertEqual(self.pet.state["reaction"]["kind"], "nod")
+        self.clock.value += 45
+        self.pet.behaviors.tick(self.clock.value)
+        self.assertTrue(self.pet.state["focus_quiet"])
+        self.assertIsNone(self.pet.state["idle_action"])
+        self.assertIsNone(self.pet.state["animation"])
+        self.controller.pause_focus()
+        self.assertFalse(self.pet.state["focus_quiet"])
+        self.controller.resume_focus()
+        self.assertTrue(self.pet.state["focus_quiet"])
+        self.clock.value += 70
+        self.controller.tick()
+        self.assertFalse(self.pet.state["focus_quiet"])
+        self.assertEqual(self.pet.state["reaction"]["kind"], "head_lift")
+        self.controller.start_focus(1)
+        self.controller.cancel_focus()
+        self.assertFalse(self.pet.state["focus_quiet"])
+
+    def test_muted_startup_wave_and_press_interrupt(self):
+        self.pet.show()
+        self.controller.settings.update(mute=True, dnd=False, fullscreen_dnd=False)
+        self.controller.play_startup_greeting()
+        if "wave" in self.pet.behaviors.animation_clips:
+            self.assertEqual(self.pet.state["animation"]["clip"], "wave")
+        else:
+            self.assertEqual(self.pet.state["reaction"]["kind"], "nod")
+        self.pet.behaviors.on_press(now=self.clock())
+        self.assertIsNone(self.pet.state["animation"])
+        self.assertIsNone(self.pet.state["reaction"])
+
     def test_dnd_persists_reminder_and_does_not_replay_when_disabled(self):
         self.controller.update_settings({"dnd": True})
         self.controller.add_reminder("测试事项", self.clock.value + 1)
@@ -144,7 +178,8 @@ class ControllerTests(unittest.TestCase):
         halfway = self.clock.value + reaction["dur"] / 2
         holding = scene.sample(halfway, self.pet.state, 1)
         idle = scene.sample(halfway, {}, 1)
-        self.assertEqual(len(holding.layers), len(idle.layers))
+        self.assertIn("gift", [l.name for l in holding.layers])
+        self.assertNotIn("gift", [l.name for l in idle.layers])
         self.assertNotEqual(holding.layers[-1].transform, idle.layers[-1].transform)
         after = self.clock.value + reaction["dur"] + .2
         self.pet.behaviors.tick(after)

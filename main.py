@@ -5,6 +5,7 @@ import sys
 from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from pet import config
 from pet.character_art import brand_icon
 from pet.window import PetWindow
 
@@ -14,7 +15,10 @@ def main():
     app.setQuitOnLastWindowClosed(False)   # tray app: hide to tray instead
     app.setApplicationDisplayName("KEI Assistant")
     app.setWindowIcon(brand_icon())
-    data = Path(__file__).resolve().parent / "data"
+    if "--self-test" in sys.argv:
+        from pet.selftest import verify
+        return verify(app)
+    data = Path(config.ROOT) / "data"
     data.mkdir(exist_ok=True)
     lock = QLockFile(str(data / "desktop-pet.lock"))
     lock.setStaleLockTime(0)

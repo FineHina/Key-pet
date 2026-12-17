@@ -13,10 +13,18 @@ from PySide6.QtWidgets import QApplication
 from pet import config
 from pet.window import PetWindow, set_click_through
 
+
+def fingerprint(path):
+    # A fresh checkout has no preferences. Detect creation as well as edits.
+    if path.name == "config.json" and not path.exists():
+        return None
+    return hashlib.sha256(path.read_bytes()).digest()
+
+
 ROOT = Path(__file__).resolve().parents[1]
-checks = [ROOT / "config.json", ROOT / "assets/layers/head.png", ROOT / "assets/layers/body.png"]
+checks = [ROOT / "config.json", ROOT / "assets/pet_v2/rig.svg"]
 checks += list((ROOT / "voices").glob("*.ogg"))
-original = {path: hashlib.sha256(path.read_bytes()).digest() for path in checks}
+original = {path: fingerprint(path) for path in checks}
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
 temp = tempfile.TemporaryDirectory()
@@ -55,7 +63,7 @@ def finish():
     assistant.tick()
     results["hidden_service_pending"] = len(assistant.pending_notifications())
     results["audio_silent"] = assistant.audio.current_id is None
-    results["source_files_unchanged"] = all(hashlib.sha256(p.read_bytes()).digest() == h for p, h in original.items())
+    results["source_files_unchanged"] = all(fingerprint(p) == h for p, h in original.items())
     print(results)
     assistant.shutdown()
     window.tray.hide()
